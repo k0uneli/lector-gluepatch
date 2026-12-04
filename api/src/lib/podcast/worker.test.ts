@@ -24,6 +24,7 @@ const settings: PodcastSettings = {
   localApiKey: '',
   elevenApiKey: '',
   elevenVoiceId: '',
+  elevenVoices: {},
   elevenModel: '',
   slowTempo: 0.5,
   explainBelow: 'level3',

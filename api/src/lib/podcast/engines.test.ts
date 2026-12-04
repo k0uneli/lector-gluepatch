@@ -17,6 +17,7 @@ const settings: PodcastSettings = {
   localApiKey: 'local-key',
   elevenApiKey: 'xi-key',
   elevenVoiceId: 'voice/1',
+  elevenVoices: {},
   elevenModel: 'eleven_multilingual_v2',
   slowTempo: 0.85,
   explainBelow: 'level3',
@@ -134,6 +135,30 @@ describe('elevenlabs voice', () => {
     );
     expect(calls[0].headers['xi-api-key']).toBe('xi-key');
     expect(calls[0].body).toEqual({ text: 'Привет', model_id: 'eleven_multilingual_v2' });
+  });
+
+  test("uses the language's own voice and caches it apart from the server voice", async () => {
+    const { calls, impl } = fakeFetch(() => new Response(audioBytes));
+    const cache = memoryCache();
+    const server = createPodcastVoice('local', 'elevenlabs', settings, ru, {
+      fetchImpl: impl,
+      cache,
+    });
+    const own = createPodcastVoice(
+      'local',
+      'elevenlabs',
+      { ...settings, elevenVoices: { ru: 'ruVoice', el: 'elVoice' } },
+      ru,
+      { fetchImpl: impl, cache },
+    );
+    await server.speak('Привет', 'target');
+    await own.speak('Привет', 'target');
+    await own.speak('Hello', 'en');
+    expect(calls.map((c) => c.url.split('?')[0].split('/').pop())).toEqual([
+      'voice%2F1',
+      'ruVoice',
+      'ruVoice',
+    ]);
   });
 
   test('sends the language code to Flash models', async () => {

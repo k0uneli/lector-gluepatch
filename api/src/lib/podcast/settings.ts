@@ -28,7 +28,10 @@ export interface PodcastSettings {
   localEnglishVoice: string;
   localApiKey: string;
   elevenApiKey: string;
+  /** The server-wide voice, for a language without its own. */
   elevenVoiceId: string;
+  /** Language code → voice ID, from the account settings. */
+  elevenVoices: Record<string, string>;
   elevenModel: string;
   slowTempo: number;
   explainBelow: ExplainBelow;
@@ -50,11 +53,26 @@ function env(name: string, fallback = ''): string {
   return process.env[name]?.trim() || fallback;
 }
 
+function stringMap(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim() !== '',
+    ),
+  );
+}
+
+/** The ElevenLabs voice for one language: its own, else the server-wide one. */
+export function elevenVoiceFor(settings: PodcastSettings, language: string): string {
+  return settings.elevenVoices[language]?.trim() || settings.elevenVoiceId;
+}
+
 export function readPodcastSettings(userId: string): PodcastSettings {
   const engine = readSetting(userId, 'podcastEngine');
   const tempo = Number(readSetting(userId, 'podcastSlowTempo'));
   const explainBelow = readSetting(userId, 'podcastExplainBelow');
   const persona = readSetting(userId, 'podcastGoogleVoice');
+  const elevenVoices = readSetting(userId, 'podcastElevenVoices');
   return {
     engine: (PODCAST_ENGINES as readonly unknown[]).includes(engine)
       ? (engine as PodcastEngineId)
@@ -67,6 +85,7 @@ export function readPodcastSettings(userId: string): PodcastSettings {
     localApiKey: env('PODCAST_TTS_API_KEY'),
     elevenApiKey: env('ELEVENLABS_API_KEY'),
     elevenVoiceId: env('ELEVENLABS_VOICE_ID'),
+    elevenVoices: stringMap(elevenVoices),
     elevenModel: env('ELEVENLABS_MODEL', DEFAULT_ELEVEN_MODEL),
     slowTempo:
       Number.isFinite(tempo) && tempo >= PODCAST_MIN_SLOW_TEMPO && tempo <= PODCAST_MAX_SLOW_TEMPO
@@ -108,8 +127,11 @@ export function engineStatuses(
       : { configured: true };
   const elevenlabs: EngineStatus = !settings.elevenApiKey
     ? { configured: false, reason: 'Set ELEVENLABS_API_KEY on the server' }
-    : !settings.elevenVoiceId
-      ? { configured: false, reason: 'Set ELEVENLABS_VOICE_ID on the server' }
+    : !elevenVoiceFor(settings, pack.code)
+      ? {
+          configured: false,
+          reason: `Add an ElevenLabs voice ID for ${pack.name} in Settings → Podcast`,
+        }
       : { configured: true };
   return { google, local, elevenlabs };
 }

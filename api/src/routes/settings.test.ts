@@ -22,6 +22,7 @@ const TEST_KEYS = [
   'sttApiKey',
   'podcastEngine',
   'podcastGoogleVoice',
+  'podcastElevenVoices',
   'podcastSlowTempo',
   'podcastExplainBelow',
 ];
@@ -169,6 +170,22 @@ describe('settings write validation (#233)', () => {
     expect((await putKey('podcastGoogleVoice', 'Charon')).status).toBe(200);
     expect((await putKey('podcastGoogleVoice', 'x'.repeat(40))).status).toBe(400);
     expect(storedValue('podcastSlowTempo')).toBe(JSON.stringify(0.8));
+  });
+
+  test('ElevenLabs voices map language codes to voice IDs', async () => {
+    const voices = { el: 'JBFqnCBsd6RMkjVDRZzb', ru: 'pNInz6obpgDQGcFmaJgB' };
+    expect((await putKey('podcastElevenVoices', voices)).status).toBe(200);
+    expect(storedValue('podcastElevenVoices')).toBe(JSON.stringify(voices));
+    expect((await putKey('podcastElevenVoices', {})).status).toBe(200);
+    expect((await putKey('podcastElevenVoices', { xx: 'abc' })).status).toBe(400);
+    expect((await putKey('podcastElevenVoices', { el: '' })).status).toBe(400);
+    expect((await putKey('podcastElevenVoices', { el: '../voices' })).status).toBe(400);
+    expect((await putKey('podcastElevenVoices', { el: 'x'.repeat(33) })).status).toBe(400);
+    const nine = Object.fromEntries(
+      ['af', 'de', 'el', 'es', 'fi', 'it', 'pl', 'ru', 'sv'].map((code) => [code, 'abc']),
+    );
+    expect((await putKey('podcastElevenVoices', nine)).status).toBe(400);
+    expect((await putKey('podcastElevenVoices', ['el'])).status).toBe(400);
   });
 
   test('the speech recognition endpoint is a URL key and its key is masked', async () => {

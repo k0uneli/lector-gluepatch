@@ -35,6 +35,10 @@ export const MAX_SETTING_VALUE_BYTES = 64 * 1024;
  * (lib/free-takeout-budget.ts) charges the envelope one ceiling per known key,
  * so a key that can only ever hold a few bytes must say so.
  */
+/** ElevenLabs voice IDs are 20 characters. */
+const MAX_ELEVEN_VOICE_ID_LENGTH = 32;
+export const MAX_ELEVEN_VOICES = 8;
+
 const SETTING_VALUE_BYTE_LIMITS: Record<string, number> = {
   // A list of registry codes with no repeats, so the whole registry is the most
   // it can hold.
@@ -49,6 +53,17 @@ const SETTING_VALUE_BYTE_LIMITS: Record<string, number> = {
   podcastEngine: Buffer.byteLength(JSON.stringify('elevenlabs'), 'utf8'),
   // Chirp 3 HD persona names are one short word.
   podcastGoogleVoice: 24,
+  podcastElevenVoices: Buffer.byteLength(
+    JSON.stringify(
+      Object.fromEntries(
+        Object.keys(LANGUAGES)
+          .sort((a, b) => b.length - a.length)
+          .slice(0, MAX_ELEVEN_VOICES)
+          .map((code) => [code, 'x'.repeat(MAX_ELEVEN_VOICE_ID_LENGTH)]),
+      ),
+    ),
+    'utf8',
+  ),
   podcastSlowTempo: 8,
   podcastExplainBelow: Buffer.byteLength(JSON.stringify('level3'), 'utf8'),
 };
@@ -97,6 +112,8 @@ export const KNOWN_SETTING_KEYS = new Set([
   // Podcast preferences. Engine endpoints and keys come from the server env.
   'podcastEngine',
   'podcastGoogleVoice',
+  // Language code → ElevenLabs voice ID; a missing language uses ELEVENLABS_VOICE_ID.
+  'podcastElevenVoices',
   'podcastSlowTempo',
   'podcastExplainBelow',
   // Legacy provider keys — no longer written by the UI, but db.ts boot
@@ -147,6 +164,21 @@ function validateAnkiNoteFormats(value: unknown): string | null {
   }
   return null;
 }
+const ELEVEN_VOICE_ID = new RegExp(`^[A-Za-z0-9]{1,${MAX_ELEVEN_VOICE_ID_LENGTH}}$`);
+
+function validateElevenVoices(value: unknown): string | null {
+  const invalid = 'podcastElevenVoices must map languages to ElevenLabs voice IDs';
+  if (!isPlainObject(value)) return invalid;
+  if (Object.keys(value).length > MAX_ELEVEN_VOICES) {
+    return `podcastElevenVoices holds at most ${MAX_ELEVEN_VOICES} languages`;
+  }
+  for (const [language, voiceId] of Object.entries(value)) {
+    if (!isValidLanguageCode(language)) return invalid;
+    if (typeof voiceId !== 'string' || !ELEVEN_VOICE_ID.test(voiceId)) return invalid;
+  }
+  return null;
+}
+
 export const STT_SOURCES = ['asr', 'custom'] as const;
 export const STT_PROTOCOLS = ['http', 'realtime'] as const;
 export const PODCAST_ENGINES = ['google', 'local', 'elevenlabs'] as const;
@@ -197,6 +229,10 @@ export function validateSettingWrite(key: string, value: unknown): string | null
   }
   if (key === 'ankiNoteFormats' && value !== null) {
     const err = validateAnkiNoteFormats(value);
+    if (err) return err;
+  }
+  if (key === 'podcastElevenVoices' && value !== null) {
+    const err = validateElevenVoices(value);
     if (err) return err;
   }
   const sttValues = STT_ENUMS[key];

@@ -16,6 +16,7 @@ const ENV_KEYS = [
   'PODCAST_TTS_ENGLISH_VOICE',
   'GOOGLE_CLOUD_API_KEY',
   'ELEVENLABS_API_KEY',
+  'ELEVENLABS_VOICE_ID',
   'DICT_DIR',
 ];
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -69,6 +70,8 @@ beforeEach(() => {
   process.env.PODCAST_TTS_ENGLISH_VOICE = 'en';
   delete process.env.GOOGLE_CLOUD_API_KEY;
   delete process.env.ELEVENLABS_API_KEY;
+  delete process.env.ELEVENLABS_VOICE_ID;
+  db.prepare("DELETE FROM settings WHERE userId = ? AND key = 'podcastElevenVoices'").run(USER);
   seedBook();
 });
 
@@ -121,6 +124,25 @@ describe('GET /api/podcasts', () => {
     expect(body.engines.elevenlabs.configured).toBe(false);
     expect(body.defaultEngine).toBe('local');
     expect(body.feed).toEqual({ available: true, hasToken: false });
+  });
+
+  test("ElevenLabs needs a voice for the book's language or a server-wide one", async () => {
+    process.env.ELEVENLABS_API_KEY = 'xi-key';
+    expect((await list()).engines.elevenlabs).toEqual({
+      configured: false,
+      reason: 'Add an ElevenLabs voice ID for Russian in Settings → Podcast',
+    });
+    db.prepare(
+      "INSERT INTO settings (userId, key, value) VALUES (?, 'podcastElevenVoices', ?)",
+    ).run(USER, JSON.stringify({ el: 'elVoice' }));
+    expect((await list()).engines.elevenlabs.configured).toBe(false);
+    db.prepare(
+      "UPDATE settings SET value = ? WHERE userId = ? AND key = 'podcastElevenVoices'",
+    ).run(JSON.stringify({ el: 'elVoice', ru: 'ruVoice' }), USER);
+    expect((await list()).engines.elevenlabs).toEqual({ configured: true });
+    db.prepare("DELETE FROM settings WHERE userId = ? AND key = 'podcastElevenVoices'").run(USER);
+    process.env.ELEVENLABS_VOICE_ID = 'serverVoice';
+    expect((await list()).engines.elevenlabs).toEqual({ configured: true });
   });
 
   test('cloud offers only Google and no feed', async () => {

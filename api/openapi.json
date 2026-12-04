@@ -8747,6 +8747,7 @@
                     "sttApiKey",
                     "podcastEngine",
                     "podcastGoogleVoice",
+                    "podcastElevenVoices",
                     "podcastSlowTempo",
                     "podcastExplainBelow"
                   ]

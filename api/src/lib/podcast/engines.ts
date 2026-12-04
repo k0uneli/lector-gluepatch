@@ -2,7 +2,7 @@ import { entitlements } from '../entitlements';
 import type { LanguageConfig } from '../languages';
 import { getTtsCache, ttsCacheKey, type TtsCache } from '../tts-cache';
 import { GoogleTtsError, synthesizeWithGoogle } from '../tts/google';
-import type { PodcastEngineId, PodcastSettings } from './settings';
+import { elevenVoiceFor, type PodcastEngineId, type PodcastSettings } from './settings';
 import type { VoiceKind } from './text';
 
 /** Speaks one run of text. Returns audio bytes in any container ffmpeg can decode. */
@@ -118,15 +118,16 @@ function elevenVoice(
   identity(voice: VoiceKind): string;
   speak(text: string, voice: VoiceKind): Promise<Uint8Array>;
 } {
+  const voiceId = elevenVoiceFor(settings, pack.code);
   return {
-    identity: () => `elevenlabs:${settings.elevenModel}:${settings.elevenVoiceId}`,
+    identity: () => `elevenlabs:${settings.elevenModel}:${voiceId}`,
     async speak(text, voice) {
       const body: Record<string, string> = { text, model_id: settings.elevenModel };
       if (supportsLanguageCode(settings.elevenModel)) {
         body.language_code = voice === 'en' ? 'en' : pack.code;
       }
       const response = await fetchImpl(
-        `${ELEVEN_TTS_URL}/${encodeURIComponent(settings.elevenVoiceId)}?output_format=mp3_44100_128`,
+        `${ELEVEN_TTS_URL}/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`,
         {
           method: 'POST',
           headers: {

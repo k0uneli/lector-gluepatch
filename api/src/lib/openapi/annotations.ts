@@ -2523,6 +2523,7 @@ const SETTING_KEYS = [
   'sttApiKey',
   'podcastEngine',
   'podcastGoogleVoice',
+  'podcastElevenVoices',
   'podcastSlowTempo',
   'podcastExplainBelow',
 ];

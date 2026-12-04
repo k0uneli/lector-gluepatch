@@ -171,7 +171,7 @@ If you want a file, copy `.env.example` to `.env`. Compose also reads the proces
 | `PODCAST_WORKER` | Set to `1` to make podcast episodes. Needs an AI provider and a voice engine. See [`deploy/README.md`](deploy/README.md). |
 | `GOOGLE_CLOUD_API_KEY` | Google Cloud text-to-speech for read-aloud and podcast episodes. Optional. |
 | `PODCAST_TTS_URL` | Local OpenAI-compatible speech server for podcast episodes. Self-host only. |
-| `ELEVENLABS_API_KEY` | ElevenLabs voices for podcast episodes. Self-host only. Set `ELEVENLABS_VOICE_ID` too. |
+| `ELEVENLABS_API_KEY` | ElevenLabs voices for podcast episodes. Self-host only. Set a voice ID for each language in Settings → Podcast, or one for all languages in `ELEVENLABS_VOICE_ID`. |
 
 The app runs with no API keys. Claude is only required for rare words, phrase translation, and the tutor.
 

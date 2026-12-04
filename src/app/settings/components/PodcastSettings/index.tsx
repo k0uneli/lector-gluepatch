@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { LoaderCircle, Play } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { lectorMode } from '@/lib/api-base';
 import { getAllSettings, setSetting } from '@/lib/data-layer';
+import { LANGUAGES } from '@/lib/languages';
 import {
   getPodcasts,
   PODCAST_ENGINE_LABELS,
@@ -16,6 +17,8 @@ import {
   type PodcastEngineId,
   type PodcastExplainBelow,
 } from '@/lib/podcast';
+import type { LanguageCode } from '@/types/language';
+import { useActiveLanguage, useEnabledLanguages } from '@/utils/hooks';
 
 /** Mirrors DEFAULT_GOOGLE_PERSONA and DEFAULT_SLOW_TEMPO in api/src/lib/podcast/settings.ts. */
 const DEFAULT_PERSONA = 'Aoede';
@@ -33,13 +36,22 @@ const ENGINE_SETUP: Record<PodcastEngineId, string> = {
   local:
     'An OpenAI-compatible speech server, for example chatterbox-tts-api on your own GPU. Set PODCAST_TTS_URL, PODCAST_TTS_VOICE (the target-language voice) and PODCAST_TTS_ENGLISH_VOICE on the server. In either name, {lang} becomes the book’s language code.',
   elevenlabs:
-    'Set ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID on the server. ELEVENLABS_MODEL picks the model; the default is eleven_multilingual_v2.',
+    'Set ELEVENLABS_API_KEY on the server. ELEVENLABS_MODEL picks the model; the default is eleven_multilingual_v2.',
 };
 
 const inputClass =
   'w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none';
 
 const first = (value: number | readonly number[]) => (Array.isArray(value) ? value[0] : value);
+
+function voiceMap(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  );
+}
 
 async function playSamples(samples: Array<{ contentType: string; audioContent: string }>) {
   for (const sample of samples) {
@@ -56,6 +68,16 @@ export default function PodcastSettings() {
   const [engines, setEngines] = useState<Record<PodcastEngineId, EngineStatus> | null>(null);
   const [engine, setEngine] = useState<PodcastEngineId | null>(null);
   const [persona, setPersona] = useState(DEFAULT_PERSONA);
+  const [elevenVoices, setElevenVoices] = useState<Record<string, string>>({});
+  const activeLang = useActiveLanguage();
+  const enabledLanguages = useEnabledLanguages();
+  const languages = useMemo<LanguageCode[]>(
+    () =>
+      enabledLanguages.includes(activeLang.code)
+        ? enabledLanguages
+        : [activeLang.code, ...enabledLanguages],
+    [enabledLanguages, activeLang.code],
+  );
   const [tempo, setTempo] = useState(DEFAULT_TEMPO);
   const [explainBelow, setExplainBelow] = useState<PodcastExplainBelow>('level3');
   const [testing, setTesting] = useState<PodcastEngineId | null>(null);
@@ -72,6 +94,7 @@ export default function PodcastSettings() {
         setEngine(overview.defaultEngine);
       }
       if (typeof settings.podcastGoogleVoice === 'string') setPersona(settings.podcastGoogleVoice);
+      setElevenVoices(voiceMap(settings.podcastElevenVoices));
       if (typeof settings.podcastSlowTempo === 'number') setTempo(settings.podcastSlowTempo);
       if (
         settings.podcastExplainBelow === 'level1' ||
@@ -93,6 +116,25 @@ export default function PodcastSettings() {
   const chooseEngine = (next: PodcastEngineId) => {
     setEngine(next);
     save('podcastEngine', next);
+  };
+
+  const saveElevenVoices = async () => {
+    const trimmed = Object.fromEntries(
+      Object.entries(elevenVoices)
+        .map(([code, id]) => [code, id.trim()])
+        .filter(([, id]) => id),
+    );
+    try {
+      await setSetting('podcastElevenVoices', trimmed);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to save setting');
+      return;
+    }
+    const overview = await getPodcasts().catch(() => null);
+    if (overview) {
+      setEngines(overview.engines);
+      setEngine((current) => current ?? overview.defaultEngine);
+    }
   };
 
   const test = async (id: PodcastEngineId) => {
@@ -182,6 +224,38 @@ export default function PodcastSettings() {
                     <p className="mt-1 text-xs text-muted-foreground">
                       A voice name such as Aoede, Charon, Kore or Puck. The same voice reads English
                       and the target language.
+                    </p>
+                  </div>
+                )}
+                {id === 'elevenlabs' && (
+                  <div className="mt-3 space-y-2" data-testid="podcast-eleven-voices">
+                    <p className="text-xs font-medium text-foreground">Voice ID per language</p>
+                    {languages.map((code) => (
+                      <div key={code} className="flex items-center gap-2">
+                        <label
+                          htmlFor={`podcast-eleven-voice-${code}`}
+                          className="w-28 shrink-0 text-xs text-foreground"
+                        >
+                          {LANGUAGES[code]?.name ?? code}
+                        </label>
+                        <input
+                          id={`podcast-eleven-voice-${code}`}
+                          type="text"
+                          value={elevenVoices[code] ?? ''}
+                          maxLength={32}
+                          onChange={(e) =>
+                            setElevenVoices((current) => ({ ...current, [code]: e.target.value }))
+                          }
+                          onBlur={() => void saveElevenVoices()}
+                          placeholder="ELEVENLABS_VOICE_ID"
+                          className={inputClass}
+                          data-testid={`podcast-eleven-voice-${code}`}
+                        />
+                      </div>
+                    ))}
+                    <p className="text-xs text-muted-foreground">
+                      Copy a voice ID from your ElevenLabs voice library. The voice reads English
+                      and the language. An empty field uses ELEVENLABS_VOICE_ID from the server.
                     </p>
                   </div>
                 )}
