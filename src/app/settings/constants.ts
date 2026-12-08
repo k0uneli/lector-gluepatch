@@ -13,4 +13,5 @@ export const SETTINGS_KEYS = {
   SUBTITLES_ORIGINAL: 'lector-subtitles-original',
   SUBTITLES_ENGLISH: 'lector-subtitles-english',
   TRANSCRIPT_LANGUAGE: 'lector-transcript-language',
+  TRANSCRIPT_FOLLOW: 'lector-transcript-follow',
 } as const;

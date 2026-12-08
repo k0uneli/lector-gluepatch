@@ -1,6 +1,6 @@
 'use client';
 
-import { Captions, Languages, Loader2, Maximize, RotateCw } from 'lucide-react';
+import { Captions, Languages, ListVideo, Loader2, Maximize, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { SubtitlePrefs, TranscriptTranslationState } from './hooks';
@@ -99,6 +99,19 @@ export default function SubtitleToolbar({
           </button>
         ))}
       </div>
+
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={() => prefs.setFollowPlayback(!prefs.followPlayback)}
+        aria-pressed={prefs.followPlayback}
+        title="Scroll the transcript along with playback"
+        data-testid="transcript-follow"
+        className={toggleClass(prefs.followPlayback)}
+      >
+        <ListVideo />
+        Follow
+      </Button>
 
       {translating && (
         <span

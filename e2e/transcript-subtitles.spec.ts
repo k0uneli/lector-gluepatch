@@ -78,6 +78,21 @@ const VIDEO_ENGLISH = [
   'She walks through the forest',
 ];
 
+/** Records which transcript rows the page scrolls into view. */
+async function recordRowScrolls(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __rowScrolls: string[] };
+    w.__rowScrolls = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, ...args) {
+      const row = this.getAttribute('data-segment-index') ?? this.getAttribute('data-segment-idx');
+      if (row !== null) w.__rowScrolls.push(row);
+      return original.apply(this, args as [ScrollIntoViewOptions?]);
+    };
+  });
+  return () => page.evaluate(() => (window as unknown as { __rowScrolls: string[] }).__rowScrolls);
+}
+
 async function cleanup(page: Page) {
   const res = await page.request.get(apiUrl('/api/collections'));
   for (const c of await res.json()) {
@@ -167,6 +182,30 @@ test.describe('Player subtitles and the English transcript', () => {
       await expect(page.getByTestId('transcript-translation')).toHaveCount(0);
     });
 
+    test('follows playback in the transcript, and stops when Follow is off', async ({ page }) => {
+      await fakeYouTubeEmbed(page, 8);
+      const scrolls = await recordRowScrolls(page);
+      const lessonId = await importVideo(page);
+      await mockTranslations(page, lessonId, VIDEO_ENGLISH);
+
+      await page.goto(`/read/${lessonId}`);
+      await expect(page.getByTestId('transcript-reader')).toBeVisible({ timeout: 15000 });
+      await expect(page.getByTestId('transcript-follow')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('subtitle-original')).toHaveText('Sy loop deur die woud');
+      await expect.poll(scrolls).toContain('2');
+
+      await page.getByTestId('transcript-follow').click();
+      await expect(page.getByTestId('transcript-follow')).toHaveAttribute('aria-pressed', 'false');
+      await page.reload();
+      await expect(page.getByTestId('subtitle-original')).toHaveText('Sy loop deur die woud');
+      await expect(page.getByTestId('transcript-segment').nth(2)).toHaveAttribute(
+        'data-active-segment',
+        'true',
+      );
+      await page.waitForTimeout(500);
+      expect(await scrolls()).toEqual([]);
+    });
+
     test('a plan limit shows an error and keeps the original transcript', async ({ page }) => {
       await fakeYouTubeEmbed(page, 4);
       const lessonId = await importVideo(page);
@@ -236,6 +275,58 @@ test.describe('Player subtitles and the English transcript', () => {
 
     await page.getByTestId('transcript-language-english').click();
     await expect(page.getByTestId('listen-segment').nth(0)).toHaveText('Good morning, everyone.');
+  });
+
+  test('listen-along follows playback only while Follow is on', async ({ page }) => {
+    const scrolls = await recordRowScrolls(page);
+    const segments = [
+      { idx: 0, startMs: 0, endMs: 2000, text: 'Goeie môre almal.' },
+      { idx: 1, startMs: 2000, endMs: 4000, text: 'Welkom by die potgooi.' },
+      { idx: 2, startMs: 4000, endMs: 6000, text: 'Tot volgende keer.' },
+    ];
+    const res = await page.request.post(apiUrl('/api/import/audio'), {
+      multipart: {
+        file: { name: 'episode.wav', mimeType: 'audio/wav', buffer: silentWav(6.5) },
+        language: 'af',
+        title: 'E2E Onderskrif Volg',
+      },
+    });
+    expect(res.ok()).toBeTruthy();
+    const { lessonId } = await res.json();
+    await page.route(`**/api/lessons/${lessonId}`, async (route) => {
+      const response = await route.fetch();
+      const lesson = await response.json();
+      await route.fulfill({
+        response,
+        json: { ...lesson, transcriptionStatus: 'done', transcriptionError: null },
+      });
+    });
+    await page.route(`**/api/lessons/${lessonId}/segments`, (route) =>
+      route.fulfill({ json: segments }),
+    );
+
+    await page.goto(`/read/${lessonId}`);
+    await page.getByTestId('listen-along-toggle').click();
+    await expect(page.getByTestId('listen-segment')).toHaveCount(3);
+    await page.getByTestId('transcript-follow').click();
+    await expect(page.getByTestId('transcript-follow')).toHaveAttribute('aria-pressed', 'false');
+
+    await page.getByTestId('listen-play-pause').click();
+    await page.getByTestId('listen-next-sentence').click();
+    await expect(page.getByTestId('listen-segment').nth(1)).toHaveAttribute(
+      'data-active-segment',
+      'true',
+    );
+    await page.waitForTimeout(300);
+    expect(await scrolls()).toEqual([]);
+
+    await page.getByTestId('transcript-follow').click();
+    await page.getByTestId('listen-next-sentence').click();
+    await expect(page.getByTestId('listen-segment').nth(2)).toHaveAttribute(
+      'data-active-segment',
+      'true',
+    );
+    await expect.poll(scrolls).toContain('2');
   });
 });
 

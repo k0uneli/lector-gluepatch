@@ -10,9 +10,12 @@ export interface SubtitlePrefs {
   showOriginal: boolean;
   showEnglish: boolean;
   transcriptLanguage: TranscriptLanguage;
+  /** Keep the line being played scrolled into view. */
+  followPlayback: boolean;
   setShowOriginal: (value: boolean) => void;
   setShowEnglish: (value: boolean) => void;
   setTranscriptLanguage: (value: TranscriptLanguage) => void;
+  setFollowPlayback: (value: boolean) => void;
 }
 
 export function useSubtitlePrefs(): SubtitlePrefs {
@@ -32,13 +35,20 @@ export function useSubtitlePrefs(): SubtitlePrefs {
     'original',
     options,
   );
+  const [followPlayback, setFollowPlayback] = useLocalStorage(
+    SETTINGS_KEYS.TRANSCRIPT_FOLLOW,
+    true,
+    options,
+  );
   return {
     showOriginal: showOriginal !== false,
     showEnglish: showEnglish === true,
     transcriptLanguage: isTranscriptLanguage(storedLanguage) ? storedLanguage : 'original',
+    followPlayback: followPlayback !== false,
     setShowOriginal,
     setShowEnglish,
     setTranscriptLanguage,
+    setFollowPlayback,
   };
 }
 

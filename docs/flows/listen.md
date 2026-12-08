@@ -184,6 +184,7 @@ sequenceDiagram
 - `lessons.segmentTranslations` is a JSON array indexed like the transcript. Each entry keeps its source line, so a changed line counts as untranslated. Narration rows are not translated.
 - Each batch is one `llmRequestsPerMonth` request. A failed batch is refunded.
 - Nothing is translated until the user turns on EN or an English transcript. The choices are kept in `localStorage`: `lector-subtitles-original`, `lector-subtitles-english` and `lector-transcript-language`.
+- **Follow** (`lector-transcript-follow`, on by default) scrolls the line being played to the middle of the transcript, for YouTube, video and listen-along. It does not scroll while the Translation drawer is open.
 - The overlay sits over a cross-origin iframe, so fullscreen targets the frame around the player, and YouTube's own fullscreen button is off (`fs=0`). An uploaded video hides its native fullscreen button with `controlsList`. A browser that ignores that attribute shows the same captions as a native text track while the bare video is fullscreen.
 
 Tables: `lessons`, `transcript_segments`, `usage_counters`.

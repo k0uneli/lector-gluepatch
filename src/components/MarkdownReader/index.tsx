@@ -118,6 +118,8 @@ export default function MarkdownReader({
   const [seekTarget, setSeekTarget] = useState<SeekTarget | null>(null);
   // The transcript line captioned over the player; -1 in a gap.
   const [subtitleIdx, setSubtitleIdx] = useState(-1);
+  // The line the playhead last entered, from time reports only; -1 before the first.
+  const [playheadIdx, setPlayheadIdx] = useState(-1);
   const [activeSegmentIndex, setActiveSegmentIndex] = useState<number | null>(null);
   const seekNonce = useRef(0);
   const pendingSeekRef = useRef<{ ms: number; at: number } | null>(null);
@@ -143,6 +145,7 @@ export default function MarkdownReader({
       if (!videoInfo?.segments.length) return;
       setSubtitleIdx(subtitleIndexAt(videoInfo.segments, currentMs));
       const idx = findActiveSegment(videoInfo.segments, currentMs);
+      setPlayheadIdx(idx);
       if (videoMode === 'continuous') {
         setActiveSegmentIndex(idx >= 0 ? idx : null);
       } else {
@@ -235,10 +238,19 @@ export default function MarkdownReader({
       }
       setSubtitleIdx(subtitleIndexAt(youtubeLines, currentMs));
       const idx = lastStartedIndex(youtubeLines, currentMs);
+      setPlayheadIdx(idx);
       if (idx >= 0) setActiveSegmentIndex(idx);
     },
     [youtubeLines],
   );
+
+  const followIdx = videoTranscriptSegments && videoMode === 'shadow' ? shadowIdx : playheadIdx;
+  useEffect(() => {
+    if (!subtitlePrefs.followPlayback || wordPanelOpen || followIdx < 0) return;
+    containerRef.current
+      ?.querySelector(`[data-testid="transcript-segment"][data-segment-index="${followIdx}"]`)
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [followIdx, subtitlePrefs.followPlayback, wordPanelOpen]);
 
   const subtitleOriginal =
     subtitlePrefs.showOriginal && subtitleIdx >= 0 ? (transcriptTexts[subtitleIdx] ?? null) : null;

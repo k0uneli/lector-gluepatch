@@ -188,10 +188,10 @@ export default function ListenAlong({
   useEffect(() => {
     const prevIdx = lastCenteredIdx.current;
     lastCenteredIdx.current = activeIdx;
-    if (wordPanelOpen || activeIdx < 0) return;
+    if (!subtitlePrefs.followPlayback || wordPanelOpen || activeIdx < 0) return;
     if (!isPlaying && (mode === 'continuous' || prevIdx === activeIdx)) return;
     segmentRefs.current.get(activeIdx)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [activeIdx, isPlaying, mode, wordPanelOpen]);
+  }, [activeIdx, isPlaying, mode, wordPanelOpen, subtitlePrefs.followPlayback]);
 
   const playSegment = useCallback(
     (idx: number) => {
