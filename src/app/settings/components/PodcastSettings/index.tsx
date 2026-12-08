@@ -16,6 +16,7 @@ import {
   type EngineStatus,
   type PodcastEngineId,
   type PodcastExplainBelow,
+  type PodcastMode,
 } from '@/lib/podcast';
 import type { LanguageCode } from '@/types/language';
 import { useActiveLanguage, useEnabledLanguages } from '@/utils/hooks';
@@ -28,6 +29,21 @@ const EXPLAIN_OPTIONS: Array<{ value: PodcastExplainBelow; label: string }> = [
   { value: 'level1', label: 'Only new words' },
   { value: 'level3', label: 'New words and words at learning level 1 or 2' },
   { value: 'known', label: 'Every word not marked known' },
+];
+
+const MODE_OPTIONS: Array<{ value: PodcastMode; label: string; description: string }> = [
+  {
+    value: 'original',
+    label: 'Original mode',
+    description:
+      'Each sentence is read slowly and explained in English. Each paragraph ends with a normal-speed reading and its English translation.',
+  },
+  {
+    value: 'simple',
+    label: 'Simple mode',
+    description:
+      'Each sentence is read slowly, then in English, then again at normal speed. Nothing is explained.',
+  },
 ];
 
 const ENGINE_SETUP: Record<PodcastEngineId, string> = {
@@ -80,6 +96,7 @@ export default function PodcastSettings() {
   );
   const [tempo, setTempo] = useState(DEFAULT_TEMPO);
   const [explainBelow, setExplainBelow] = useState<PodcastExplainBelow>('level3');
+  const [mode, setMode] = useState<PodcastMode>('original');
   const [testing, setTesting] = useState<PodcastEngineId | null>(null);
   const tempoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -96,6 +113,9 @@ export default function PodcastSettings() {
       if (typeof settings.podcastGoogleVoice === 'string') setPersona(settings.podcastGoogleVoice);
       setElevenVoices(voiceMap(settings.podcastElevenVoices));
       if (typeof settings.podcastSlowTempo === 'number') setTempo(settings.podcastSlowTempo);
+      if (settings.podcastMode === 'original' || settings.podcastMode === 'simple') {
+        setMode(settings.podcastMode);
+      }
       if (
         settings.podcastExplainBelow === 'level1' ||
         settings.podcastExplainBelow === 'level3' ||
@@ -154,6 +174,42 @@ export default function PodcastSettings() {
         <h2 className="text-lg font-semibold text-foreground">Podcast</h2>
         <p className="text-sm text-muted-foreground">
           How the Podcast tab reads chapters to you. The script uses the AI provider above.
+        </p>
+      </div>
+
+      <div>
+        <p id="podcast-mode-label" className="mb-2 text-sm font-medium text-foreground">
+          Episode style
+        </p>
+        <div
+          role="radiogroup"
+          aria-labelledby="podcast-mode-label"
+          className="inline-flex gap-0.5 rounded-lg bg-muted p-0.5"
+        >
+          {MODE_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={mode === option.value}
+              onClick={() => {
+                setMode(option.value);
+                save('podcastMode', option.value);
+              }}
+              data-testid={`podcast-mode-${option.value}`}
+              className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                mode === option.value
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground" data-testid="podcast-mode-description">
+          {MODE_OPTIONS.find((option) => option.value === mode)?.description} Applies to new
+          episodes.
         </p>
       </div>
 
@@ -275,8 +331,11 @@ export default function PodcastSettings() {
           </span>
         </div>
         <p className="mb-3 text-xs text-muted-foreground">
-          How fast each sentence is read the first time. The paragraph at the end is read at normal
-          speed. Changes apply to new paragraphs.
+          How fast each sentence is read the first time.{' '}
+          {mode === 'simple'
+            ? 'The second reading is at normal speed.'
+            : 'The paragraph at the end is read at normal speed.'}{' '}
+          Changes apply to new paragraphs.
         </p>
         <Slider
           value={[tempo]}
@@ -294,31 +353,36 @@ export default function PodcastSettings() {
         />
       </div>
 
-      <div>
-        <label htmlFor="podcast-explain" className="mb-1 block text-sm font-medium text-foreground">
-          Words to explain
-        </label>
-        <select
-          id="podcast-explain"
-          value={explainBelow}
-          onChange={(e) => {
-            const next = e.target.value as PodcastExplainBelow;
-            setExplainBelow(next);
-            save('podcastExplainBelow', next);
-          }}
-          className={inputClass}
-          data-testid="podcast-explain"
-        >
-          {EXPLAIN_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-        <p className="mt-1 text-xs text-muted-foreground">
-          The narrator explains a word once per episode. Ignored words are never explained.
-        </p>
-      </div>
+      {mode === 'original' && (
+        <div>
+          <label
+            htmlFor="podcast-explain"
+            className="mb-1 block text-sm font-medium text-foreground"
+          >
+            Words to explain
+          </label>
+          <select
+            id="podcast-explain"
+            value={explainBelow}
+            onChange={(e) => {
+              const next = e.target.value as PodcastExplainBelow;
+              setExplainBelow(next);
+              save('podcastExplainBelow', next);
+            }}
+            className={inputClass}
+            data-testid="podcast-explain"
+          >
+            {EXPLAIN_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-muted-foreground">
+            The narrator explains a word once per episode. Ignored words are never explained.
+          </p>
+        </div>
+      )}
     </section>
   );
 }

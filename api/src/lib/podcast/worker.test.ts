@@ -8,7 +8,12 @@ import { PodcastLimitError } from './engines';
 import { UnknownWordFinder, type ParagraphScript } from './script';
 import type { PodcastSettings } from './settings';
 import { createEpisode, deleteEpisode } from './store';
-import { processNextParagraph, type NotesRequest, type PodcastWorkerDeps } from './worker';
+import {
+  processNextParagraph,
+  type NotesRequest,
+  type PodcastWorkerDeps,
+  type TranslationsRequest,
+} from './worker';
 
 const USER = 'local';
 const ru = getLanguageConfig('ru');
@@ -28,6 +33,7 @@ const settings: PodcastSettings = {
   elevenModel: '',
   slowTempo: 0.5,
   explainBelow: 'level3',
+  mode: 'original',
 };
 
 const toolkit: AudioToolkit = {
@@ -42,10 +48,13 @@ const toolkit: AudioToolkit = {
 
 let requests: NotesRequest[] = [];
 let writeNotes: PodcastWorkerDeps['writeNotes'];
+let translationRequests: TranslationsRequest[] = [];
+let writeTranslations: PodcastWorkerDeps['writeTranslations'];
 
 const deps: PodcastWorkerDeps = {
   settings: () => settings,
   writeNotes: (userId, request) => writeNotes(userId, request),
+  writeTranslations: (userId, request) => writeTranslations(userId, request),
   voice: () => ({ speak: async (text) => new Uint8Array(text.length) }),
   describe: (_userId, word) => `gloss of ${word}`,
   finder: (known, pack) => new UnknownWordFinder(known, pack, () => null),
@@ -90,7 +99,7 @@ function segments(lessonId: string) {
   }>;
 }
 
-function queueEpisode(paragraphs = PARAGRAPHS) {
+function queueEpisode(paragraphs = PARAGRAPHS, mode: 'original' | 'simple' = 'original') {
   const result = createEpisode(USER, {
     source: {
       id: 'chapter-1',
@@ -106,6 +115,7 @@ function queueEpisode(paragraphs = PARAGRAPHS) {
     paragraphCount: paragraphs.length,
     paragraphs,
     engine: 'local',
+    mode,
   });
   if (!result.allowed) throw new Error('episode was not allowed');
   return result.episode;
@@ -129,6 +139,11 @@ beforeEach(() => {
   writeNotes = async (_userId, request) => {
     requests.push(request);
     return notesFor(request);
+  };
+  translationRequests = [];
+  writeTranslations = async (_userId, request) => {
+    translationRequests.push(request);
+    return request.sentences.map((sentence) => `EN ${sentence}`);
   };
 });
 
@@ -274,5 +289,67 @@ describe('processNextParagraph', () => {
     expect(await processNextParagraph(deps)).toEqual({ state: 'dropped', episodeId: queued.id });
     expect(fs.existsSync(audioPath!)).toBe(false);
     expect(db.prepare('SELECT 1 FROM collections WHERE userId = ?').get(USER)).toBeNull();
+  });
+});
+
+describe('processNextParagraph in simple mode', () => {
+  test('reads each sentence, its English, then the sentence again', async () => {
+    const queued = queueEpisode(PARAGRAPHS, 'simple');
+    expect(queued.mode).toBe('simple');
+
+    await processNextParagraph(deps);
+    const first = segments(queued.lessonId);
+    expect(first.map((s) => [s.lang, s.text])).toEqual([
+      ['en', expect.stringContaining('I read each sentence, then its English translation')],
+      [null, 'Кот видит дом.'],
+      ['en', 'EN Кот видит дом.'],
+      [null, 'Кот видит дом.'],
+      [null, 'Дом большой.'],
+      ['en', 'EN Дом большой.'],
+      [null, 'Дом большой.'],
+    ]);
+    expect(requests).toHaveLength(0);
+    expect(translationRequests[0]).toMatchObject({
+      languageName: 'Russian',
+      sentences: ['Кот видит дом.', 'Дом большой.'],
+      previous: null,
+      source: '"Глава", from "Книга" by Автор',
+    });
+
+    expect(await processNextParagraph(deps)).toEqual({ state: 'done', episodeId: queued.id });
+    const second = segments(queued.lessonId).slice(first.length);
+    expect(second.map((s) => s.text)).toEqual([
+      'Кот спит.',
+      'EN Кот спит.',
+      'Кот спит.',
+      'That is the end of this episode. Thank you for listening.',
+    ]);
+    expect(translationRequests[1].previous).toBe(PARAGRAPHS[0]);
+  });
+
+  test('reads an untranslated sentence twice, and retries when nothing came back', async () => {
+    const queued = queueEpisode(['Кот спит. Кот ест.'], 'simple');
+    writeTranslations = async () => [null, 'The cat eats.'];
+    await processNextParagraph(deps);
+    expect(
+      segments(queued.lessonId)
+        .map((s) => s.text)
+        .slice(1),
+    ).toEqual([
+      'Кот спит.',
+      'Кот спит.',
+      'Кот ест.',
+      'The cat eats.',
+      'Кот ест.',
+      'That is the end of this episode. Thank you for listening.',
+    ]);
+
+    queueEpisode(['Кот спит.'], 'simple');
+    writeTranslations = async () => [null];
+    const outcome = await processNextParagraph(deps);
+    expect(outcome).toMatchObject({
+      state: 'retrying',
+      error: 'The model returned no translations',
+    });
   });
 });

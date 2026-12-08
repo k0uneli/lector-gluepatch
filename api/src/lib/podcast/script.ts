@@ -235,6 +235,64 @@ export function parseTranslation(raw: unknown): string | null {
   return cut.slice(0, Math.max(cut.lastIndexOf(' '), 0)).trim() || cut;
 }
 
+/** Simple mode: one English translation per numbered sentence. */
+export function buildSimpleScriptPrompt(
+  opts: Omit<ScriptRequest, 'sentences'> & {
+    sentences: readonly string[];
+  },
+): string {
+  const lang = opts.languageName;
+  const source = opts.source ? ` The text is ${opts.source}.` : '';
+  const previous = opts.previous
+    ? `\nThe paragraph before this one, for context only:\n${opts.previous}\n`
+    : '';
+  const numbered = opts.sentences.map((sentence, i) => `${i + 1}. ${sentence}`).join('\n');
+  return `You translate ${lang} for an English speaker who is learning ${lang}.${source} Each sentence is read aloud, then your English translation of it, then the sentence again.
+
+Translate each numbered sentence into natural English. Use the other sentences for context, but translate each one on its own: do not merge, split, skip or reorder sentences. Use no guillemets.
+${previous}
+Sentences:
+${numbered}
+
+Respond with ONLY a JSON object in this exact format (no markdown, no code blocks). "n" is the sentence number.
+{"sentences": [{"n": 1, "translation": "..."}]}`;
+}
+
+/** The model's translation per sentence; null where it gave none. */
+export function parseSentenceTranslations(raw: unknown, sentenceCount: number): (string | null)[] {
+  const out: (string | null)[] = Array.from({ length: sentenceCount }, () => null);
+  const items =
+    raw && typeof raw === 'object' && Array.isArray((raw as { sentences?: unknown }).sentences)
+      ? ((raw as { sentences: unknown[] }).sentences as unknown[])
+      : [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const { n, translation } = item as { n?: unknown; translation?: unknown };
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > sentenceCount) continue;
+    if (typeof translation !== 'string') continue;
+    const text = translation.replace(/[«»]/g, '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const cut = text.slice(0, MAX_TRANSLATION_CHARS);
+    out[n - 1] =
+      text.length <= MAX_TRANSLATION_CHARS
+        ? text
+        : cut.slice(0, Math.max(cut.lastIndexOf(' '), 0)).trim() || cut;
+  }
+  return out;
+}
+
+export async function writeSentenceTranslations(
+  provider: LLMProvider,
+  opts: Parameters<typeof buildSimpleScriptPrompt>[0],
+): Promise<(string | null)[]> {
+  const raw = await completeJson<unknown>(provider, {
+    messages: [{ role: 'user', content: buildSimpleScriptPrompt(opts) }],
+    maxTokens: 4000,
+    task: 'podcast-script',
+  });
+  return parseSentenceTranslations(raw, opts.sentences.length);
+}
+
 export interface ParagraphScript {
   notes: ScriptNote[][];
   translation: string | null;
@@ -255,8 +313,16 @@ export async function writeParagraphScript(
   };
 }
 
-/** `slow` and `read` lines are target-language text; every other kind is English narration. */
-export type LineKind = 'intro' | 'heading' | 'slow' | 'note' | 'read' | 'translation' | 'outro';
+/** `slow`, `read` and `repeat` lines are target-language text; every other kind is English narration. */
+export type LineKind =
+  | 'intro'
+  | 'heading'
+  | 'slow'
+  | 'note'
+  | 'read'
+  | 'repeat'
+  | 'translation'
+  | 'outro';
 
 export interface ScriptLine {
   kind: LineKind;
@@ -264,7 +330,7 @@ export interface ScriptLine {
 }
 
 export function isTargetLine(line: ScriptLine): boolean {
-  return line.kind === 'slow' || line.kind === 'read';
+  return line.kind === 'slow' || line.kind === 'read' || line.kind === 'repeat';
 }
 
 const NON_LATIN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
@@ -287,6 +353,12 @@ export function episodeIntro(opts: {
   const book = opts.bookTitle ? `, from ${spokenTitle(opts.bookTitle, opts.pack)}` : '';
   const range = opts.wholeChapter ? '' : `, paragraphs ${opts.paraFrom} to ${opts.paraTo}`;
   return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence slowly and explain it. At the end of each paragraph you hear the whole paragraph again, then its English translation.`;
+}
+
+export function simpleEpisodeIntro(opts: Parameters<typeof episodeIntro>[0]): string {
+  const book = opts.bookTitle ? `, from ${spokenTitle(opts.bookTitle, opts.pack)}` : '';
+  const range = opts.wholeChapter ? '' : `, paragraphs ${opts.paraFrom} to ${opts.paraTo}`;
+  return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence, then its English translation, then the sentence again.`;
 }
 
 export const EPISODE_OUTRO = 'That is the end of this episode. Thank you for listening.';
@@ -323,6 +395,28 @@ export function assembleParagraph(opts: {
     lines.push({ kind: 'heading', text: 'In English.' });
     lines.push({ kind: 'translation', text: opts.translation });
   }
+  if (opts.outro) lines.push({ kind: 'outro', text: opts.outro });
+  return lines;
+}
+
+/**
+ * Simple mode: each sentence slowly, its English translation, then the sentence
+ * again at normal speed. A sentence the model left untranslated is read twice.
+ */
+export function assembleSimpleParagraph(opts: {
+  sentences: readonly string[];
+  translations: readonly (string | null)[];
+  intro?: string;
+  outro?: string;
+}): ScriptLine[] {
+  const lines: ScriptLine[] = [];
+  if (opts.intro) lines.push({ kind: 'intro', text: opts.intro });
+  opts.sentences.forEach((sentence, i) => {
+    lines.push({ kind: 'slow', text: sentence });
+    const translation = opts.translations[i];
+    if (translation) lines.push({ kind: 'translation', text: translation });
+    lines.push({ kind: 'repeat', text: sentence });
+  });
   if (opts.outro) lines.push({ kind: 'outro', text: opts.outro });
   return lines;
 }

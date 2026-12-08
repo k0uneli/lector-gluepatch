@@ -22,6 +22,7 @@ import {
 import { createPodcastVoice, PodcastLimitError, type PodcastVoice } from './engines';
 import {
   assembleParagraph,
+  assembleSimpleParagraph,
   describeEntry,
   describeSource,
   EPISODE_OUTRO,
@@ -29,8 +30,10 @@ import {
   isTargetLine,
   knownForPodcast,
   planSentences,
+  simpleEpisodeIntro,
   UnknownWordFinder,
   writeParagraphScript,
+  writeSentenceTranslations,
   type ScriptLine,
   type ParagraphScript,
   type ScriptRequest,
@@ -45,10 +48,15 @@ const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 30_000;
 
 export type NotesRequest = ScriptRequest;
+export type TranslationsRequest = Omit<ScriptRequest, 'sentences'> & {
+  sentences: readonly string[];
+};
 
 export interface PodcastWorkerDeps {
   settings(userId: string): PodcastSettings;
   writeNotes(userId: string, request: NotesRequest): Promise<ParagraphScript>;
+  /** Simple mode: one English translation per sentence. */
+  writeTranslations(userId: string, request: TranslationsRequest): Promise<(string | null)[]>;
   voice(
     userId: string,
     engine: PodcastEngineId,
@@ -60,14 +68,14 @@ export interface PodcastWorkerDeps {
   toolkit: AudioToolkit;
 }
 
-async function writeNotesWithProvider(userId: string, request: NotesRequest) {
+async function withMeteredProvider<T>(
+  userId: string,
+  write: (provider: ReturnType<typeof getProvider>) => Promise<T>,
+): Promise<T> {
   const verdict = entitlements.reserve(userId, 'llmRequestsPerMonth');
   if (!verdict.allowed) throw new PodcastLimitError('The monthly AI request limit is reached.');
   try {
-    return await writeParagraphScript(
-      getProvider(userId, { byok: verdict.reservation.byok }),
-      request,
-    );
+    return await write(getProvider(userId, { byok: verdict.reservation.byok }));
   } catch (err) {
     entitlements.refund(verdict.reservation);
     throw err;
@@ -76,7 +84,10 @@ async function writeNotesWithProvider(userId: string, request: NotesRequest) {
 
 export const defaultWorkerDeps: PodcastWorkerDeps = {
   settings: readPodcastSettings,
-  writeNotes: writeNotesWithProvider,
+  writeNotes: (userId, request) =>
+    withMeteredProvider(userId, (provider) => writeParagraphScript(provider, request)),
+  writeTranslations: (userId, request) =>
+    withMeteredProvider(userId, (provider) => writeSentenceTranslations(provider, request)),
   voice: (userId, engine, settings, pack) => createPodcastVoice(userId, engine, settings, pack),
   describe: (userId, word, language) => describeEntry(lookupWord(userId, word, language)),
   finder: (known, pack) => new UnknownWordFinder(known, pack),
@@ -149,6 +160,8 @@ async function scriptParagraph(
   settings: PodcastSettings,
   deps: PodcastWorkerDeps,
 ): Promise<{ lines: ScriptLine[]; explained: string[] }> {
+  if (episode.mode === 'simple')
+    return scriptSimpleParagraph(episode, paragraphs, index, pack, deps);
   const known = db
     .prepare('SELECT word, state FROM knownWords WHERE userId = ? AND language = ?')
     .all(episode.userId, episode.language) as KnownWord[];
@@ -182,23 +195,65 @@ async function scriptParagraph(
         sentences,
         notes,
         translation,
-        intro:
-          index === 0 && c === 0
-            ? episodeIntro({
-                pack,
-                sourceTitle: episode.sourceTitle,
-                bookTitle: episode.bookTitle,
-                paraFrom: episode.paraFrom,
-                paraTo: episode.paraTo,
-                wholeChapter: episode.title === episode.sourceTitle,
-              })
-            : undefined,
+        intro: index === 0 && c === 0 ? episodeIntro(introOptions(episode, pack)) : undefined,
         outro:
           index === paragraphs.length - 1 && c === chunks.length - 1 ? EPISODE_OUTRO : undefined,
       }),
     );
   }
   return { lines, explained: [...explained] };
+}
+
+function introOptions(episode: PodcastEpisodeRow, pack: LanguageConfig) {
+  return {
+    pack,
+    sourceTitle: episode.sourceTitle,
+    bookTitle: episode.bookTitle,
+    paraFrom: episode.paraFrom,
+    paraTo: episode.paraTo,
+    wholeChapter: episode.title === episode.sourceTitle,
+  };
+}
+
+/** Simple mode: each sentence, its English translation, then the sentence again. */
+async function scriptSimpleParagraph(
+  episode: PodcastEpisodeRow,
+  paragraphs: readonly string[],
+  index: number,
+  pack: LanguageConfig,
+  deps: PodcastWorkerDeps,
+): Promise<{ lines: ScriptLine[]; explained: string[] }> {
+  const chunks = chunkSentences(paragraphSentences(paragraphs[index], pack));
+  const source = describeSource({
+    sourceTitle: episode.sourceTitle,
+    bookTitle: episode.bookTitle,
+    author: showAuthor(episode),
+  });
+  const lines: ScriptLine[] = [];
+  let previous = index > 0 ? paragraphs[index - 1] : null;
+  for (let c = 0; c < chunks.length; c++) {
+    const sentences = chunks[c];
+    const translations = await deps.writeTranslations(episode.userId, {
+      languageName: pack.name,
+      source,
+      sentences,
+      previous,
+    });
+    if (translations.every((translation) => translation === null)) {
+      throw new Error('The model returned no translations');
+    }
+    previous = sentences.join(' ');
+    lines.push(
+      ...assembleSimpleParagraph({
+        sentences,
+        translations,
+        intro: index === 0 && c === 0 ? simpleEpisodeIntro(introOptions(episode, pack)) : undefined,
+        outro:
+          index === paragraphs.length - 1 && c === chunks.length - 1 ? EPISODE_OUTRO : undefined,
+      }),
+    );
+  }
+  return { lines, explained: parseList(episode.explained) };
 }
 
 /** Write the paragraph's audio, transcript and progress in one step. */

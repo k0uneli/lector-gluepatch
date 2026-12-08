@@ -575,6 +575,8 @@ function getDb(): Database {
       -- JSON string[] of folded words already explained in earlier paragraphs.
       explained TEXT NOT NULL DEFAULT '[]',
       engine TEXT NOT NULL,
+      -- 'original' or 'simple', from the podcastMode setting when the episode was queued.
+      mode TEXT NOT NULL DEFAULT 'original',
       status TEXT NOT NULL,
       error TEXT,
       attempts INTEGER NOT NULL DEFAULT 0,
@@ -746,6 +748,12 @@ function getDb(): Database {
   }
   if (!lessonAudioCols.some((c) => c.name === 'transcriptionAttempts')) {
     _db.exec('ALTER TABLE lessons ADD COLUMN transcriptionAttempts INTEGER NOT NULL DEFAULT 0');
+  }
+  const episodeCols = _db.prepare('PRAGMA table_info(podcast_episodes)').all() as {
+    name: string;
+  }[];
+  if (episodeCols.length > 0 && !episodeCols.some((c) => c.name === 'mode')) {
+    _db.exec("ALTER TABLE podcast_episodes ADD COLUMN mode TEXT NOT NULL DEFAULT 'original'");
   }
   // JSON array indexed like the lesson's transcript lines; see lesson-translations.ts.
   if (!lessonAudioCols.some((c) => c.name === 'segmentTranslations')) {
@@ -1983,6 +1991,7 @@ export interface PodcastEpisodeRow {
   paraDone: number;
   explained: string;
   engine: string;
+  mode: string;
   status: PodcastEpisodeStatus;
   error: string | null;
   attempts: number;

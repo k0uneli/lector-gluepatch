@@ -249,9 +249,18 @@ export default function NewEpisode({
           </div>
           <p className="text-sm text-foreground" data-testid="podcast-estimate">
             About {formatMinutes(estimate.minutes)} of audio: {estimate.paragraphs}{' '}
-            {estimate.paragraphs === 1 ? 'paragraph' : 'paragraphs'}, {estimate.unknownWords}{' '}
-            {estimate.unknownWords === 1 ? 'word' : 'words'} to explain, about{' '}
-            {estimate.characters.toLocaleString()} characters of speech.
+            {estimate.paragraphs === 1 ? 'paragraph' : 'paragraphs'},{' '}
+            {estimate.mode === 'simple' ? (
+              <>
+                {estimate.sentences} {estimate.sentences === 1 ? 'sentence' : 'sentences'} read,
+                translated and read again,
+              </>
+            ) : (
+              <>
+                {estimate.unknownWords} {estimate.unknownWords === 1 ? 'word' : 'words'} to explain,
+              </>
+            )}{' '}
+            about {estimate.characters.toLocaleString()} characters of speech.
           </p>
         </div>
       )}

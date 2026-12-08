@@ -6,11 +6,13 @@ import {
   PODCAST_EXPLAIN_LEVELS,
   PODCAST_MAX_SLOW_TEMPO,
   PODCAST_MIN_SLOW_TEMPO,
+  PODCAST_MODES,
 } from '../settings-keys';
 import { DEFAULT_EXPLAIN_BELOW, type ExplainBelow } from './script';
 
 export { PODCAST_ENGINES };
 export type PodcastEngineId = (typeof PODCAST_ENGINES)[number];
+export type PodcastMode = (typeof PODCAST_MODES)[number];
 
 export const DEFAULT_GOOGLE_PERSONA = 'Aoede';
 export const DEFAULT_ELEVEN_MODEL = 'eleven_multilingual_v2';
@@ -35,6 +37,7 @@ export interface PodcastSettings {
   elevenModel: string;
   slowTempo: number;
   explainBelow: ExplainBelow;
+  mode: PodcastMode;
 }
 
 function readSetting(userId: string, key: string): unknown {
@@ -73,6 +76,7 @@ export function readPodcastSettings(userId: string): PodcastSettings {
   const explainBelow = readSetting(userId, 'podcastExplainBelow');
   const persona = readSetting(userId, 'podcastGoogleVoice');
   const elevenVoices = readSetting(userId, 'podcastElevenVoices');
+  const mode = readSetting(userId, 'podcastMode');
   return {
     engine: (PODCAST_ENGINES as readonly unknown[]).includes(engine)
       ? (engine as PodcastEngineId)
@@ -94,6 +98,7 @@ export function readPodcastSettings(userId: string): PodcastSettings {
     explainBelow: (PODCAST_EXPLAIN_LEVELS as readonly unknown[]).includes(explainBelow)
       ? (explainBelow as ExplainBelow)
       : DEFAULT_EXPLAIN_BELOW,
+    mode: (PODCAST_MODES as readonly unknown[]).includes(mode) ? (mode as PodcastMode) : 'original',
   };
 }
 

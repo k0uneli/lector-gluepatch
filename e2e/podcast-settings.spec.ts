@@ -142,3 +142,50 @@ test.describe('Podcast settings: ElevenLabs voice per language', () => {
     await expect(page.getByTestId('podcast-eleven-voices')).toBeVisible();
   });
 });
+
+test.describe('Podcast settings: original or simple mode', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.request.delete(apiUrl('/api/settings/podcastMode')).catch(() => {});
+  });
+  test.afterEach(async ({ page }) => {
+    await page.request.delete(apiUrl('/api/settings/podcastMode')).catch(() => {});
+  });
+
+  test('switches to simple mode, hides the word options, and keeps the choice', async ({
+    page,
+  }) => {
+    await mockOverview(page);
+    await page.goto('/settings');
+    const settings = page.getByTestId('podcast-settings');
+    await expect(settings).toBeVisible();
+
+    await expect(page.getByTestId('podcast-mode-original')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('podcast-explain')).toBeVisible();
+
+    await page.getByTestId('podcast-mode-simple').click();
+    await expect(page.getByTestId('podcast-mode-simple')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('podcast-mode-description')).toContainText(
+      'then in English, then again',
+    );
+    await expect(page.getByTestId('podcast-explain')).toHaveCount(0);
+    await expect
+      .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastMode'))).json())
+      .toBe('simple');
+
+    await page.reload();
+    await expect(page.getByTestId('podcast-mode-simple')).toHaveAttribute('aria-checked', 'true');
+
+    await page.getByTestId('podcast-mode-original').click();
+    await expect(page.getByTestId('podcast-explain')).toBeVisible();
+    await expect
+      .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastMode'))).json())
+      .toBe('original');
+  });
+
+  test('the API refuses a mode that does not exist', async ({ page }) => {
+    const res = await page.request.put(apiUrl('/api/settings/podcastMode'), {
+      data: { value: 'fancy' },
+    });
+    expect(res.status()).toBe(400);
+  });
+});

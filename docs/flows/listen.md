@@ -110,13 +110,14 @@ sequenceDiagram
 | Settings | `src/app/settings/components/PodcastSettings/index.tsx` | `PodcastSettings` |
 | Client | `src/lib/podcast.ts` | `getPodcasts`, `createPodcast`, `getPodcastEpisode` |
 | API | `api/src/routes/podcasts.ts` | `makePodcastRoutes` |
-| Script | `api/src/lib/podcast/script.ts` | `UnknownWordFinder`, `planSentences`, `writeParagraphScript`, `assembleParagraph` |
+| Script | `api/src/lib/podcast/script.ts` | `UnknownWordFinder`, `planSentences`, `writeParagraphScript`, `assembleParagraph`, `writeSentenceTranslations`, `assembleSimpleParagraph` |
 | Voices | `api/src/lib/podcast/engines.ts` | `createPodcastVoice` |
 | Audio | `api/src/lib/podcast/audio.ts` | `renderParagraph`, `appendEpisodeAudio` |
 | Worker | `api/src/lib/podcast/worker.ts` | `processNextParagraph`, `startPodcastWorker` |
 | Store | `api/src/lib/podcast/store.ts` | `createEpisode`, `deleteEpisode` |
 | Narration | `languages/narration.ts` | `splitNarration` |
 
+- Settings → Podcast has two episode styles, stored as `podcastMode`. Original mode is described below. Simple mode reads each sentence slowly, then its English translation, then the sentence again at normal speed, with no notes and no paragraph headings. One LLM call per chunk returns one translation per sentence (`writeSentenceTranslations`). A sentence with no translation is read twice. A chunk with no translations fails the attempt. The mode is copied to `podcast_episodes.mode` when the episode is queued, so a later change does not mix styles in one episode. The estimate counts sentences instead of words to explain.
 - The worker runs only with `PODCAST_WORKER=1`. Each tick writes one paragraph and commits it with its transcript rows, so a restart resumes at the next paragraph. A failed paragraph waits 30 seconds and has 3 attempts. A plan limit stops the episode at once.
 - Unknown words come from `knownWords`. With a dictionary, `VocabMatcher` counts inflected forms and grammar words as known. The `podcastExplainBelow` setting picks the threshold; the default explains new, level 1 and level 2 words. A word is explained once per episode (`podcast_episodes.explained`). `lookupWord` supplies the dictionary facts for the prompt.
 - A word note gives one English translation as the word is used, and a second only when one word cannot carry the meaning. It may name the grammatical form, such as the genitive, but not the dictionary form. Unknown words that form a set phrase or term get one phrase note. Then up to two notes cover what a word-by-word gloss misses: coined terms, idioms, references, figures of speech and grammar. The prompt names the chapter, book and author (`describeSource`), so the model can recognise the text's terms and references. The model also returns the paragraph's English translation (`parseTranslation`), read after the normal-speed reading.

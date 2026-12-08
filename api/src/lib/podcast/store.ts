@@ -10,7 +10,7 @@ import {
   growingRowCheck,
   lessonTextBytes,
 } from '../storage-limits';
-import type { PodcastEngineId } from './settings';
+import type { PodcastEngineId, PodcastMode } from './settings';
 
 export const STANDALONE_SHOW_TITLE = 'Podcasts';
 export const SHOW_TITLE_SUFFIX = ' · Podcast';
@@ -75,6 +75,7 @@ export function createEpisode(
     paragraphCount: number;
     paragraphs: string[];
     engine: PodcastEngineId;
+    mode: PodcastMode;
   },
 ): CreateEpisodeResult {
   const { source, collection, pack } = opts;
@@ -160,8 +161,8 @@ export function createEpisode(
       db.prepare(
         `INSERT INTO podcast_episodes (userId, id, showId, language, sourceLessonId, lessonId, title,
                                        sourceTitle, bookTitle, paraFrom, paraTo, paragraphs, engine,
-                                       status, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+                                       mode, status, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       ).run(
         userId,
         episodeId,
@@ -176,6 +177,7 @@ export function createEpisode(
         opts.paraTo,
         JSON.stringify(opts.paragraphs),
         opts.engine,
+        opts.mode,
         now,
         now,
       );

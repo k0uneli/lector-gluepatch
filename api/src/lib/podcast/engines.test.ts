@@ -21,6 +21,7 @@ const settings: PodcastSettings = {
   elevenModel: 'eleven_multilingual_v2',
   slowTempo: 0.85,
   explainBelow: 'level3',
+  mode: 'original',
 };
 
 interface Call {

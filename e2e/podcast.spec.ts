@@ -256,6 +256,21 @@ test.describe('Podcast tab', () => {
     await expect(page.getByTestId('podcast-generate')).toBeDisabled();
   });
 
+  test('real API: in simple mode the estimate counts sentences, not words', async ({ page }) => {
+    await page.request.put(apiUrl('/api/settings/podcastMode'), { data: { value: 'simple' } });
+    try {
+      await createBook(page);
+      await page.goto('/podcast');
+      await chooseChapter(page);
+      await expect(page.getByTestId('podcast-estimate')).toContainText(
+        'read, translated and read again',
+      );
+      await expect(page.getByTestId('podcast-estimate')).not.toContainText('to explain');
+    } finally {
+      await page.request.delete(apiUrl('/api/settings/podcastMode'));
+    }
+  });
+
   test('a library with no books points to the import', async ({ page }) => {
     await mockPodcasts(page);
     await page.route(

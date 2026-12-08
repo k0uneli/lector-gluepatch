@@ -6,6 +6,8 @@ export type PodcastEngineId = 'google' | 'local' | 'elevenlabs';
 export type PodcastStatus = 'pending' | 'generating' | 'done' | 'error';
 /** Mirrors PODCAST_EXPLAIN_LEVELS in api/src/lib/settings-keys.ts. */
 export type PodcastExplainBelow = 'level1' | 'level3' | 'known';
+/** 'simple' reads each sentence, its English translation, then the sentence again. */
+export type PodcastMode = 'original' | 'simple';
 
 export const PODCAST_ENGINE_LABELS: Record<PodcastEngineId, string> = {
   google: 'Google Cloud',
@@ -59,6 +61,7 @@ export interface PodcastEstimate {
   from: number;
   to: number;
   paragraphs: number;
+  mode: PodcastMode;
   sentences: number;
   unknownWords: number;
   characters: number;

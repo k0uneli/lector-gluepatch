@@ -188,6 +188,11 @@ function estimate(userId: string, pack: LanguageConfig, range: SourceRange) {
   for (const paragraph of selected) {
     const parts = paragraphSentences(paragraph, pack);
     sentences += parts.length;
+    if (settings.mode === 'simple') {
+      // Read twice, plus an English translation of about the same length.
+      for (const sentence of parts) characters += sentence.length * 3;
+      continue;
+    }
     characters += CHARS_PER_PARAGRAPH;
     for (const sentence of parts) {
       characters += sentence.length * (parts.length > 1 ? 2 : 1) + CHARS_PER_SENTENCE_NOTE;
@@ -203,6 +208,7 @@ function estimate(userId: string, pack: LanguageConfig, range: SourceRange) {
     from: range.from,
     to: range.to,
     paragraphs: selected.length,
+    mode: settings.mode,
     sentences,
     unknownWords: unknown.size,
     characters,
@@ -295,6 +301,7 @@ export function makePodcastRoutes(mode: LectorMode = config.mode): Hono {
       paragraphCount: range.paragraphs.length,
       paragraphs: range.paragraphs.slice(range.from - 1, range.to),
       engine,
+      mode: settings.mode,
     });
     if (!result.allowed) return planLimitResponse(c, result);
     kickPodcastWorker();

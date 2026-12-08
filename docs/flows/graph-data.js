@@ -583,6 +583,7 @@
   N("route:podcast-feed", "route", "GET /api/podcasts/feed/:token/:showId", { path: "api/src/routes/podcasts.ts" });
   N("fn:processNextParagraph", "fn", "processNextParagraph", { path: "api/src/lib/podcast/worker.ts" });
   N("fn:writeParagraphScript", "fn", "writeParagraphScript", { path: "api/src/lib/podcast/script.ts" });
+  N("fn:writeSentenceTranslations", "fn", "writeSentenceTranslations", { path: "api/src/lib/podcast/script.ts" });
   N("fn:createPodcastVoice", "fn", "createPodcastVoice", { path: "api/src/lib/podcast/engines.ts" });
   N("fn:renderParagraph", "fn", "renderParagraph", { path: "api/src/lib/podcast/audio.ts" });
   N("file:youtube-player", "file", "YouTubePlayer", { path: "src/components/YouTubePlayer/index.tsx", domain: "listen" });
@@ -1392,6 +1393,8 @@
   edge("fn:processNextParagraph", "fn:lookupWord", "calls");
   edge("fn:processNextParagraph", "fn:writeParagraphScript", "calls");
   edge("fn:writeParagraphScript", "fn:getProvider", "calls");
+  edge("fn:processNextParagraph", "fn:writeSentenceTranslations", "calls");
+  edge("fn:writeSentenceTranslations", "fn:getProvider", "calls");
   edge("fn:processNextParagraph", "fn:createPodcastVoice", "calls");
   edge("fn:processNextParagraph", "fn:renderParagraph", "calls");
   edge("fn:processNextParagraph", "table:transcript_segments", "writes");

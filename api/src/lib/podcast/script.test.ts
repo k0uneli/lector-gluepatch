@@ -4,12 +4,15 @@ import type { WordClass } from '../dictionary-db';
 import { getLanguageConfig } from '../languages';
 import {
   assembleParagraph,
+  assembleSimpleParagraph,
   buildScriptPrompt,
+  buildSimpleScriptPrompt,
   describeEntry,
   describeSource,
   episodeIntro,
   knownForPodcast,
   parseScriptNotes,
+  parseSentenceTranslations,
   parseTranslation,
   planSentences,
   UnknownWordFinder,
@@ -287,5 +290,53 @@ describe('episodeIntro', () => {
         wholeChapter: true,
       }),
     ).toContain('we read «Hoofdstuk». I read');
+  });
+});
+
+describe('simple mode', () => {
+  test('parseSentenceTranslations keeps numbered translations and drops the rest', () => {
+    expect(
+      parseSentenceTranslations(
+        {
+          sentences: [
+            { n: 2, translation: '  The «house» is big. ' },
+            { n: 1, translation: '' },
+            { n: 9, translation: 'out of range' },
+            { n: 1.5, translation: 'not an index' },
+          ],
+        },
+        3,
+      ),
+    ).toEqual([null, 'The house is big.', null]);
+    expect(parseSentenceTranslations('nonsense', 2)).toEqual([null, null]);
+  });
+
+  test('assembleSimpleParagraph reads, translates, then reads again', () => {
+    expect(
+      assembleSimpleParagraph({
+        sentences: ['Кот спит.', 'Кот ест.'],
+        translations: ['The cat sleeps.', null],
+        intro: 'Welcome.',
+      }),
+    ).toEqual([
+      { kind: 'intro', text: 'Welcome.' },
+      { kind: 'slow', text: 'Кот спит.' },
+      { kind: 'translation', text: 'The cat sleeps.' },
+      { kind: 'repeat', text: 'Кот спит.' },
+      { kind: 'slow', text: 'Кот ест.' },
+      { kind: 'repeat', text: 'Кот ест.' },
+    ]);
+  });
+
+  test('buildSimpleScriptPrompt numbers the sentences and asks for JSON', () => {
+    const prompt = buildSimpleScriptPrompt({
+      languageName: 'Russian',
+      source: null,
+      sentences: ['Кот спит.', 'Кот ест.'],
+      previous: 'Раньше.',
+    });
+    expect(prompt).toContain('1. Кот спит.\n2. Кот ест.');
+    expect(prompt).toContain('Раньше.');
+    expect(prompt).toContain('{"sentences": [{"n": 1, "translation": "..."}]}');
   });
 });

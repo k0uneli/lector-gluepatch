@@ -66,6 +66,7 @@ const SETTING_VALUE_BYTE_LIMITS: Record<string, number> = {
   ),
   podcastSlowTempo: 8,
   podcastExplainBelow: Buffer.byteLength(JSON.stringify('level3'), 'utf8'),
+  podcastMode: Buffer.byteLength(JSON.stringify('original'), 'utf8'),
 };
 
 export function settingValueByteLimit(key: string): number {
@@ -116,6 +117,8 @@ export const KNOWN_SETTING_KEYS = new Set([
   'podcastElevenVoices',
   'podcastSlowTempo',
   'podcastExplainBelow',
+  // 'original' explains each sentence; 'simple' reads it, its English, then it again.
+  'podcastMode',
   // Legacy provider keys — no longer written by the UI, but db.ts boot
   // migrations still read them and older DBs/CLI flows may round-trip them.
   'ollamaModel',
@@ -184,6 +187,7 @@ export const STT_PROTOCOLS = ['http', 'realtime'] as const;
 export const PODCAST_ENGINES = ['google', 'local', 'elevenlabs'] as const;
 /** Words below this state get explained. 'level3' explains new, level1 and level2 words. */
 export const PODCAST_EXPLAIN_LEVELS = ['level1', 'level3', 'known'] as const;
+export const PODCAST_MODES = ['original', 'simple'] as const;
 /** ffmpeg's atempo filter takes 0.5 and up; faster than 1 defeats the slow read. */
 export const PODCAST_MIN_SLOW_TEMPO = 0.5;
 export const PODCAST_MAX_SLOW_TEMPO = 1;
@@ -192,6 +196,7 @@ const STT_ENUMS: Record<string, ReadonlySet<string>> = {
   sttProtocol: new Set<string>(STT_PROTOCOLS),
   podcastEngine: new Set<string>(PODCAST_ENGINES),
   podcastExplainBelow: new Set<string>(PODCAST_EXPLAIN_LEVELS),
+  podcastMode: new Set<string>(PODCAST_MODES),
 };
 
 export function validateSettingWrite(key: string, value: unknown): string | null {
