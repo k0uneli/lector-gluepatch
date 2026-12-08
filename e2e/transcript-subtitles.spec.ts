@@ -206,6 +206,57 @@ test.describe('Player subtitles and the English transcript', () => {
       expect(await scrolls()).toEqual([]);
     });
 
+    test('keeps the followed line below the pinned player', async ({ page }) => {
+      await fakeYouTubeEmbed(page, 61);
+      const lessonId = await importVideo(page);
+      const segments = Array.from({ length: 40 }, (_, i) => ({
+        start: i * 2,
+        end: i * 2 + 2,
+        text: `Reël nommer ${i} van die lang storie`,
+      }));
+      await page.route(`**/api/lessons/${lessonId}`, async (route) => {
+        const response = await route.fetch();
+        const lesson = await response.json();
+        await route.fulfill({ response, json: { ...lesson, segments: JSON.stringify(segments) } });
+      });
+      await mockTranslations(
+        page,
+        lessonId,
+        segments.map((s) => s.text),
+      );
+
+      await page.goto(`/read/${lessonId}`);
+      await expect(page.getByTestId('transcript-reader')).toBeVisible({ timeout: 15000 });
+      await expect(page.getByTestId('subtitle-original')).toHaveText(
+        'Reël nommer 30 van die lang storie',
+      );
+
+      // Measured once the smooth scroll has settled: mid-scroll the row passes through the gap.
+      const settledPlacement = () =>
+        page.evaluate(async () => {
+          const row = document.querySelector<HTMLElement>(
+            '[data-testid="transcript-segment"][data-segment-index="30"]',
+          )!;
+          const container = row.closest<HTMLElement>('.overflow-auto')!;
+          const wait = () => new Promise((resolve) => setTimeout(resolve, 300));
+          let last = -1;
+          while (container.scrollTop !== last) {
+            last = container.scrollTop;
+            await wait();
+          }
+          const player = document.querySelector('[data-testid="yt-player"]')!.closest('.sticky')!;
+          const r = row.getBoundingClientRect();
+          return {
+            scrolled: container.scrollTop > 0,
+            belowPlayer: r.top >= player.getBoundingClientRect().bottom,
+            aboveBottom: r.bottom <= container.getBoundingClientRect().bottom,
+          };
+        });
+      await expect
+        .poll(settledPlacement, { timeout: 10000 })
+        .toEqual({ scrolled: true, belowPlayer: true, aboveBottom: true });
+    });
+
     test('a plan limit shows an error and keeps the original transcript', async ({ page }) => {
       await fakeYouTubeEmbed(page, 4);
       const lessonId = await importVideo(page);

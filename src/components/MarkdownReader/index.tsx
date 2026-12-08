@@ -89,6 +89,7 @@ export default function MarkdownReader({
   const [annotationMode, setAnnotationMode] = useState<AnnotationMode>('learning');
   const [readings, setReadings] = useState<Map<string, string> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const stickyPlayerRef = useRef<HTMLDivElement>(null);
   const [highlightedPhrase, setHighlightedPhrase] = useState<string[]>([]);
   // The single word the user last clicked (drawer target). Identified by its
   // block's source offset + word index within the block so we highlight the
@@ -246,9 +247,12 @@ export default function MarkdownReader({
 
   const followIdx = videoTranscriptSegments && videoMode === 'shadow' ? shadowIdx : playheadIdx;
   useEffect(() => {
-    if (!subtitlePrefs.followPlayback || wordPanelOpen || followIdx < 0) return;
-    containerRef.current
-      ?.querySelector(`[data-testid="transcript-segment"][data-segment-index="${followIdx}"]`)
+    const container = containerRef.current;
+    if (!container || !subtitlePrefs.followPlayback || wordPanelOpen || followIdx < 0) return;
+    // scrollIntoView centres within the scroll padding, so this keeps the row clear of the pinned player.
+    container.style.scrollPaddingTop = `${stickyPlayerRef.current?.offsetHeight ?? 0}px`;
+    container
+      .querySelector(`[data-testid="transcript-segment"][data-segment-index="${followIdx}"]`)
       ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, [followIdx, subtitlePrefs.followPlayback, wordPanelOpen]);
 
@@ -642,7 +646,10 @@ export default function MarkdownReader({
           </div>
         ) : transcript ? (
           <>
-            <div className="sticky top-0 z-10 mx-auto max-w-[46em] bg-card px-4 pt-4 pb-2 sm:px-8">
+            <div
+              ref={stickyPlayerRef}
+              className="sticky top-0 z-10 mx-auto max-w-[46em] bg-card px-4 pt-4 pb-2 sm:px-8"
+            >
               <YouTubePlayer
                 videoId={transcript.meta.videoId}
                 seekTarget={seekTarget}
@@ -692,7 +699,10 @@ export default function MarkdownReader({
           </>
         ) : videoTranscriptSegments ? (
           <>
-            <div className="sticky top-0 z-10 mx-auto max-w-[46em] bg-card px-4 pt-4 pb-2 sm:px-8">
+            <div
+              ref={stickyPlayerRef}
+              className="sticky top-0 z-10 mx-auto max-w-[46em] bg-card px-4 pt-4 pb-2 sm:px-8"
+            >
               <VideoPlayer
                 ref={videoPlayerRef}
                 src={videoInfo!.url}
