@@ -144,4 +144,47 @@ Tests: `api/src/lib/podcast/*.test.ts`, `api/src/routes/podcasts.test.ts`, `src/
 
 Cues live on `lessons.segments` JSON, not `transcript_segments`. Listen-along does not mount.
 
+The embed has no `iframe_api` script. The player sends `listening` over `postMessage`, and the embed answers with `infoDelivery` messages that carry `currentTime`. That time moves the active cue and the subtitles.
+
 Tests: `e2e/youtube-transcript.spec.ts`.
+
+## Subtitles and English transcript
+
+**App domain:** Listen
+
+A YouTube lesson and an uploaded video show subtitles over the player. The line in the lesson language is at the bottom. The AI English translation of the line is at the top. The **CC** and **EN** buttons under the player turn each line on or off. The transcript switch picks **Original**, **English** or **Both**. Listen-along has the same switch for uploaded audio and podcasts.
+
+```mermaid
+sequenceDiagram
+  participant UI as useTranscriptTranslations
+  participant API as lesson-translations.ts
+  participant LLM as getProvider
+
+  UI->>API: GET /api/lessons/:id/translations
+  Note over UI: EN or an English transcript is on
+  loop until remaining is 0
+    UI->>API: POST /api/lessons/:id/translations
+    API->>LLM: 30 lines per batch, up to 3 batches
+    API->>API: store on lessons.segmentTranslations
+  end
+```
+
+| Role | Path | Function |
+| --- | --- | --- |
+| Hooks | `src/components/Subtitles/hooks.ts` | `useSubtitlePrefs`, `useTranscriptTranslations`, `useFullscreen` |
+| Overlay | `src/components/Subtitles/SubtitleOverlay.tsx` | `SubtitleOverlay` |
+| Controls | `src/components/Subtitles/SubtitleToolbar.tsx` | `SubtitleToolbar` |
+| Timing | `src/components/Subtitles/utils.ts` | `subtitleIndexAt` |
+| Video | `src/components/VideoPlayer/index.tsx` | `nativeCues` |
+| Client | `src/lib/data-layer.ts` | `getTranscriptTranslations`, `translateTranscriptBatch` |
+| API | `api/src/routes/lesson-translations.ts` | `GET /:id/translations`, `POST /:id/translations` |
+| Prompt | `api/src/lib/translate-prompts.ts` | `buildTranscriptTranslationPrompt` |
+
+- `lessons.segmentTranslations` is a JSON array indexed like the transcript. Each entry keeps its source line, so a changed line counts as untranslated. Narration rows are not translated.
+- Each batch is one `llmRequestsPerMonth` request. A failed batch is refunded.
+- Nothing is translated until the user turns on EN or an English transcript. The choices are kept in `localStorage`: `lector-subtitles-original`, `lector-subtitles-english` and `lector-transcript-language`.
+- The overlay sits over a cross-origin iframe, so fullscreen targets the frame around the player, and YouTube's own fullscreen button is off (`fs=0`). An uploaded video hides its native fullscreen button with `controlsList`. A browser that ignores that attribute shows the same captions as a native text track while the bare video is fullscreen.
+
+Tables: `lessons`, `transcript_segments`, `usage_counters`.
+
+Tests: `api/src/routes/lesson-translations.test.ts`, `src/components/Subtitles/utils.test.ts`, `e2e/transcript-subtitles.spec.ts`.

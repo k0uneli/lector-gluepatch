@@ -13,6 +13,7 @@ import { readerWrapClass } from './wrap';
 import { proseStyleVars, type ProseStyle } from '@/lib/prose-style';
 import WordCell from '@/components/WordCell';
 import AddLineToAnki, { type TranscriptLine } from '@/components/AddLineToAnki';
+import type { TranscriptLanguage } from '@/components/Subtitles/utils';
 
 /** mm:ss / h:mm:ss label for a second offset (mirrors the server helper). */
 function formatTimestamp(totalSeconds: number): string {
@@ -49,6 +50,9 @@ interface TranscriptReaderProps {
   onSeek: (seconds: number, segmentIndex: number) => void;
   /** When set, each line gets a hover button that sends it to Anki. */
   onAddLine?: (line: TranscriptLine) => Promise<void>;
+  /** English lines indexed like `segments`; null where a line is not translated yet. */
+  translations?: (string | null)[];
+  transcriptLanguage?: TranscriptLanguage;
 }
 
 /**
@@ -76,6 +80,8 @@ function TranscriptReader({
   onClearPhrase,
   onSeek,
   onAddLine,
+  translations,
+  transcriptLanguage = 'original',
 }: TranscriptReaderProps) {
   // Whether the reading sits out of flow above the word, or in the line box
   // where ruby layout widens the word to fit it. See `annotationOverhang`.
@@ -105,6 +111,10 @@ function TranscriptReader({
           endMs: Math.round(segment.end * 1000),
         };
 
+        const translation = translations?.[segmentIndex] ?? null;
+        const englishOnly = transcriptLanguage === 'english' && translation !== null;
+        const showTranslationBelow = transcriptLanguage === 'both' && translation !== null;
+
         let wordIndex = -1;
         return (
           <div
@@ -129,48 +139,70 @@ function TranscriptReader({
               <Play className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-100" />
               {formatTimestamp(segment.start)}
             </button>
-            {/* <p> so the reader's drag-select phrase lookup (closest('p')) works. */}
-            <p
-              className="flex-1"
-              style={{
-                lineHeight:
-                  annotationMode !== 'off' && readings !== null
-                    ? 'var(--reader-line-height-annotated)'
-                    : 'var(--reader-line-height)',
-              }}
-            >
-              {splitWords(segment.text, pack, segmentation).map((part, partIndex) => {
-                if (!part.isWord) {
-                  return (
-                    <span key={partIndex} data-leaf="">
-                      {part.text}
-                    </span>
-                  );
-                }
-                wordIndex += 1;
-                const thisIndex = wordIndex;
-                const key = foldWord(part.text, pack);
-                const state = lookupByVocabKeys(knownWordsMap, part.text, pack);
-                return (
-                  <WordCell
-                    key={partIndex}
-                    text={part.text}
-                    state={state}
-                    isActive={
-                      activeWord?.blockId === segmentIndex && activeWord.wordIndex === thisIndex
+            <div className="min-w-0 flex-1">
+              {englishOnly ? (
+                <div
+                  lang="en"
+                  dir="ltr"
+                  data-testid="transcript-translation"
+                  style={{ lineHeight: 'var(--reader-line-height)' }}
+                >
+                  {translation}
+                </div>
+              ) : (
+                /* <p> so the reader's drag-select phrase lookup (closest('p')) works. */
+                <p
+                  style={{
+                    lineHeight:
+                      annotationMode !== 'off' && readings !== null
+                        ? 'var(--reader-line-height-annotated)'
+                        : 'var(--reader-line-height)',
+                  }}
+                >
+                  {splitWords(segment.text, pack, segmentation).map((part, partIndex) => {
+                    if (!part.isWord) {
+                      return (
+                        <span key={partIndex} data-leaf="">
+                          {part.text}
+                        </span>
+                      );
                     }
-                    isPhraseHighlighted={phraseSet.has(thisIndex)}
-                    reading={wordReading(annotationMode, readings, key, state)}
-                    readingOverhangs={overhangs}
-                    onActivate={() => {
-                      onClearPhrase();
-                      onActivateWord({ blockId: segmentIndex, wordIndex: thisIndex });
-                      onWordClick(part.text, segment.text, source);
-                    }}
-                  />
-                );
-              })}
-            </p>
+                    wordIndex += 1;
+                    const thisIndex = wordIndex;
+                    const key = foldWord(part.text, pack);
+                    const state = lookupByVocabKeys(knownWordsMap, part.text, pack);
+                    return (
+                      <WordCell
+                        key={partIndex}
+                        text={part.text}
+                        state={state}
+                        isActive={
+                          activeWord?.blockId === segmentIndex && activeWord.wordIndex === thisIndex
+                        }
+                        isPhraseHighlighted={phraseSet.has(thisIndex)}
+                        reading={wordReading(annotationMode, readings, key, state)}
+                        readingOverhangs={overhangs}
+                        onActivate={() => {
+                          onClearPhrase();
+                          onActivateWord({ blockId: segmentIndex, wordIndex: thisIndex });
+                          onWordClick(part.text, segment.text, source);
+                        }}
+                      />
+                    );
+                  })}
+                </p>
+              )}
+              {showTranslationBelow && (
+                <div
+                  lang="en"
+                  dir="ltr"
+                  data-testid="transcript-translation"
+                  className="mt-0.5 text-[0.8em] text-muted-foreground select-none"
+                >
+                  {translation}
+                </div>
+              )}
+            </div>
             {onAddLine && (
               <AddLineToAnki
                 line={{

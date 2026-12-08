@@ -747,6 +747,10 @@ function getDb(): Database {
   if (!lessonAudioCols.some((c) => c.name === 'transcriptionAttempts')) {
     _db.exec('ALTER TABLE lessons ADD COLUMN transcriptionAttempts INTEGER NOT NULL DEFAULT 0');
   }
+  // JSON array indexed like the lesson's transcript lines; see lesson-translations.ts.
+  if (!lessonAudioCols.some((c) => c.name === 'segmentTranslations')) {
+    _db.exec('ALTER TABLE lessons ADD COLUMN segmentTranslations TEXT');
+  }
 
   // NULL is the lesson's own language; podcast narration rows hold 'en'.
   const segmentCols = _db.prepare('PRAGMA table_info(transcript_segments)').all() as {
@@ -1948,6 +1952,7 @@ export interface LessonRow {
   transcriptionStatus: TranscriptionStatus | null;
   transcriptionError: string | null;
   transcriptionAttempts: number;
+  segmentTranslations: string | null;
 }
 
 export interface TranscriptSegmentRow {

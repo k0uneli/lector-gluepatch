@@ -54,6 +54,8 @@ import { usePhraseTouchSelection } from '@/components/MarkdownReader/usePhraseTo
 import WordCell from '@/components/WordCell';
 import AddLineToAnki, { type TranscriptLine } from '@/components/AddLineToAnki';
 import type { WordSource } from '@/components/MarkdownReader/types';
+import SubtitleToolbar from '@/components/Subtitles/SubtitleToolbar';
+import { useSubtitlePrefs, useTranscriptTranslations } from '@/components/Subtitles/hooks';
 import { createAudioUnitPlayer, type UnitPlayer } from './drill-player';
 import {
   activeSegmentIndex,
@@ -114,6 +116,13 @@ export default function ListenAlong({
     lesson.language && isValidLanguageCode(lesson.language)
       ? getLanguageConfig(lesson.language)
       : activeLang;
+
+  const subtitlePrefs = useSubtitlePrefs();
+  const translation = useTranscriptTranslations(
+    lesson.id,
+    segments.length,
+    subtitlePrefs.transcriptLanguage !== 'original',
+  );
 
   const audioRef = useRef<HTMLAudioElement>(null);
   const unitPlayerRef = useRef<UnitPlayer | null>(null);
@@ -362,6 +371,13 @@ export default function ListenAlong({
         </button>
       </header>
       {banner}
+      <div className="border-b border-border px-4 py-2">
+        <SubtitleToolbar
+          prefs={subtitlePrefs}
+          translation={translation}
+          className="mx-auto max-w-[38em]"
+        />
+      </div>
 
       {/* Segments */}
       <div ref={scrollContainerRef} className="flex-1 overflow-auto">
@@ -380,6 +396,9 @@ export default function ListenAlong({
               ? narrationParts(segment.text, pack)
               : splitWords(segment.text, pack);
             const context = narration ? contextSegment(segments, idx, pack.code) : segment;
+            const english = narration ? null : (translation.translations[idx] ?? null);
+            const englishOnly = subtitlePrefs.transcriptLanguage === 'english' && english !== null;
+            const englishBelow = subtitlePrefs.transcriptLanguage === 'both' && english !== null;
             const phraseSet =
               effectivePhrase.length > 0
                 ? computePhraseHighlightSet(
@@ -425,23 +444,39 @@ export default function ListenAlong({
                       : 'hover:bg-accent/50'
                   }`}
                 >
-                  {parts.map((part, partIndex) => {
-                    if (!part.isWord) return <span key={partIndex}>{part.text}</span>;
-                    wordIndex += 1;
-                    return (
-                      <WordCell
-                        key={partIndex}
-                        text={part.text}
-                        state={knownWordsMap.get(foldWord(part.text, pack))}
-                        isActive={
-                          effectiveActiveWord?.segmentIdx === segment.idx &&
-                          effectiveActiveWord.wordIndex === partIndex
-                        }
-                        isPhraseHighlighted={phraseSet.has(wordIndex)}
-                        onActivate={(text) => handleWordTap(segment, partIndex, text, context)}
-                      />
-                    );
-                  })}
+                  {englishOnly && (
+                    <span lang="en" dir="ltr" data-testid="transcript-translation">
+                      {english}
+                    </span>
+                  )}
+                  {!englishOnly &&
+                    parts.map((part, partIndex) => {
+                      if (!part.isWord) return <span key={partIndex}>{part.text}</span>;
+                      wordIndex += 1;
+                      return (
+                        <WordCell
+                          key={partIndex}
+                          text={part.text}
+                          state={knownWordsMap.get(foldWord(part.text, pack))}
+                          isActive={
+                            effectiveActiveWord?.segmentIdx === segment.idx &&
+                            effectiveActiveWord.wordIndex === partIndex
+                          }
+                          isPhraseHighlighted={phraseSet.has(wordIndex)}
+                          onActivate={(text) => handleWordTap(segment, partIndex, text, context)}
+                        />
+                      );
+                    })}
+                  {englishBelow && (
+                    <span
+                      lang="en"
+                      dir="ltr"
+                      data-testid="transcript-translation"
+                      className="mt-0.5 block text-[0.8em] leading-normal text-muted-foreground select-none"
+                    >
+                      {english}
+                    </span>
+                  )}
                 </p>
                 {onAddLine && !narration && (
                   <div className="my-1 pt-2">

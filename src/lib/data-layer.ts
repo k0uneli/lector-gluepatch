@@ -381,6 +381,25 @@ export async function getLessonSegments(lessonId: string): Promise<AudioTranscri
   return res.json();
 }
 
+/** English subtitle lines, indexed like the lesson's transcript; null = not translated. */
+export interface TranscriptTranslations {
+  translations: (string | null)[];
+  remaining: number;
+}
+
+export async function getTranscriptTranslations(lessonId: string): Promise<TranscriptTranslations> {
+  const res = await apiFetch(`/api/lessons/${lessonId}/translations`);
+  if (!res.ok) throw await apiError(res, 'Could not load translations');
+  return res.json();
+}
+
+/** Translates the next batch of untranslated lines; call until `remaining` is 0. */
+export async function translateTranscriptBatch(lessonId: string): Promise<TranscriptTranslations> {
+  const res = await apiFetch(`/api/lessons/${lessonId}/translations`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not translate the transcript');
+  return res.json();
+}
+
 /**
  * Direct (range-seekable) audio URL for an audio-backed lesson — feed it to <audio src>.
  * `version` changes the URL when the file grows, so the player loads it again.

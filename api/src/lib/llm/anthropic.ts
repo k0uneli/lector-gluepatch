@@ -110,6 +110,7 @@ export class AnthropicProvider implements LLMProvider {
         return this.models.word;
       case 'phrase-simple':
       case 'phrase-rich':
+      case 'transcript-translation':
         return this.models.phrase;
       case 'chat':
         return this.models.chat;

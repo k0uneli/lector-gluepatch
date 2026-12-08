@@ -463,7 +463,10 @@ export const schemas: Record<string, JsonSchema> = {
         items: {
           type: 'object',
           properties: {
-            title: { type: 'string', description: 'Empty for the single table of a noun or adjective.' },
+            title: {
+              type: 'string',
+              description: 'Empty for the single table of a noun or adjective.',
+            },
             columns: { type: 'array', items: { type: 'string' } },
             rows: {
               type: 'array',
@@ -723,6 +726,22 @@ const ref = (name: string): JsonSchema => ({ $ref: `#/components/schemas/${name}
 const arrayOf = (name: string): JsonSchema => ({ type: 'array', items: ref(name) });
 const LANG = ['LanguageQuery'];
 
+const TRANSCRIPT_TRANSLATIONS: JsonSchema = {
+  type: 'object',
+  properties: {
+    translations: {
+      type: 'array',
+      items: { type: ['string', 'null'] },
+      description: 'One entry per transcript line, in transcript order.',
+    },
+    remaining: {
+      type: 'integer',
+      description: 'Lines that still need a translation. Narration lines do not count.',
+    },
+  },
+  required: ['translations', 'remaining'],
+};
+
 /**
  * Documentation for each operation, keyed `"<METHOD> <path>"`.
  *
@@ -947,6 +966,33 @@ const libraryOps: Record<string, OperationDoc> = {
     pathParams: { id: 'Lesson identifier.' },
     responses: {
       '200': { description: 'Segments in playback order.', schema: arrayOf('TranscriptSegment') },
+    },
+  },
+  'GET /api/lessons/{id}/translations': {
+    notFound: true,
+    summary: 'Get the English translation of a transcript',
+    description:
+      'Returns one English line for each transcript line, in the same order as the transcript. A line that has no translation yet is null. A line that changed after it was translated is also null.',
+    tag: 'Library',
+    sharedParams: LANG,
+    pathParams: { id: 'Lesson identifier.' },
+    responses: {
+      '200': { description: 'The stored translations.', schema: TRANSCRIPT_TRANSLATIONS },
+    },
+  },
+  'POST /api/lessons/{id}/translations': {
+    notFound: true,
+    summary: 'Translate more transcript lines',
+    description:
+      'Translates the next lines that have no English translation, and stores them. One call translates a limited number of lines. Call again until `remaining` is 0. Each batch of lines counts as one LLM request.',
+    tag: 'Library',
+    sharedParams: LANG,
+    pathParams: { id: 'Lesson identifier.' },
+    responses: {
+      '200': {
+        description: 'All stored translations, with the new lines added.',
+        schema: TRANSCRIPT_TRANSLATIONS,
+      },
     },
   },
   'GET /api/lessons/{id}/readings': {

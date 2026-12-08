@@ -26,9 +26,22 @@ import { SETTINGS_KEYS } from '@/app/settings/constants';
 import TranscriptReader from './TranscriptReader';
 import YouTubePlayer, { type SeekTarget } from '@/components/YouTubePlayer';
 import VideoPlayer, { type VideoPlayerHandle } from '@/components/VideoPlayer';
-import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
+import { Minimize, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import type { TranscriptSegment, YouTubeSourceMeta } from '@/types';
 import { activeSegmentIndex as findActiveSegment } from '@/components/ListenAlong/utils';
+import SubtitleOverlay from '@/components/Subtitles/SubtitleOverlay';
+import SubtitleToolbar from '@/components/Subtitles/SubtitleToolbar';
+import {
+  useFullscreen,
+  useSubtitlePrefs,
+  useTranscriptTranslations,
+} from '@/components/Subtitles/hooks';
+import { lastStartedIndex, subtitleIndexAt, type TimedLine } from '@/components/Subtitles/utils';
+import type { NativeCue } from '@/components/VideoPlayer';
+
+/** A YouTube time report this far from a fresh seek target predates the seek. */
+const SEEK_SETTLE_MS = 1500;
+const SEEK_GUARD_MS = 3000;
 
 export default function MarkdownReader({
   lesson,
@@ -103,10 +116,14 @@ export default function MarkdownReader({
   }, [lesson.sourceType, lesson.segments, lesson.sourceMeta]);
 
   const [seekTarget, setSeekTarget] = useState<SeekTarget | null>(null);
+  // The transcript line captioned over the player; -1 in a gap.
+  const [subtitleIdx, setSubtitleIdx] = useState(-1);
   const [activeSegmentIndex, setActiveSegmentIndex] = useState<number | null>(null);
   const seekNonce = useRef(0);
+  const pendingSeekRef = useRef<{ ms: number; at: number } | null>(null);
   const handleSeek = useCallback((seconds: number, segmentIndex: number) => {
     seekNonce.current += 1;
+    pendingSeekRef.current = { ms: seconds * 1000, at: Date.now() };
     setSeekTarget({ seconds, nonce: seekNonce.current });
     setActiveSegmentIndex(segmentIndex);
   }, []);
@@ -124,6 +141,7 @@ export default function MarkdownReader({
   const handleVideoTimeUpdate = useCallback(
     (currentMs: number) => {
       if (!videoInfo?.segments.length) return;
+      setSubtitleIdx(subtitleIndexAt(videoInfo.segments, currentMs));
       const idx = findActiveSegment(videoInfo.segments, currentMs);
       if (videoMode === 'continuous') {
         setActiveSegmentIndex(idx >= 0 ? idx : null);
@@ -180,6 +198,105 @@ export default function MarkdownReader({
       text: s.text,
     }));
   }, [videoInfo?.segments]);
+
+  // ── Subtitles: captions over the player, and the English transcript ──
+  const subtitlePrefs = useSubtitlePrefs();
+  const transcriptTexts = useMemo(
+    () =>
+      transcript
+        ? transcript.segments.map((segment) => segment.text)
+        : (videoInfo?.segments.map((segment) => segment.text) ?? []),
+    [transcript, videoInfo?.segments],
+  );
+  const youtubeLines = useMemo<TimedLine[]>(
+    () =>
+      transcript?.segments.map((segment) => ({
+        startMs: segment.start * 1000,
+        endMs: segment.end * 1000,
+      })) ?? [],
+    [transcript],
+  );
+  const wantsEnglish = subtitlePrefs.showEnglish || subtitlePrefs.transcriptLanguage !== 'original';
+  const translation = useTranscriptTranslations(
+    lesson.id,
+    transcriptTexts.length,
+    wantsEnglish && transcriptTexts.length > 0,
+  );
+  const playerFrameRef = useRef<HTMLDivElement>(null);
+  const fullscreen = useFullscreen(playerFrameRef);
+
+  const handleYouTubeTimeUpdate = useCallback(
+    (currentMs: number) => {
+      const pending = pendingSeekRef.current;
+      if (pending) {
+        const stale = Math.abs(currentMs - pending.ms) > SEEK_SETTLE_MS;
+        if (stale && Date.now() - pending.at < SEEK_GUARD_MS) return;
+        pendingSeekRef.current = null;
+      }
+      setSubtitleIdx(subtitleIndexAt(youtubeLines, currentMs));
+      const idx = lastStartedIndex(youtubeLines, currentMs);
+      if (idx >= 0) setActiveSegmentIndex(idx);
+    },
+    [youtubeLines],
+  );
+
+  const subtitleOriginal =
+    subtitlePrefs.showOriginal && subtitleIdx >= 0 ? (transcriptTexts[subtitleIdx] ?? null) : null;
+  const subtitleEnglish =
+    subtitlePrefs.showEnglish && subtitleIdx >= 0
+      ? (translation.translations[subtitleIdx] ?? null)
+      : null;
+  const playerOverlay = (
+    <>
+      <SubtitleOverlay
+        original={subtitleOriginal}
+        english={subtitleEnglish}
+        lang={pack.script.bcp47}
+        dir={pack.script.direction}
+      />
+      {fullscreen.isFullscreen && (
+        <button
+          type="button"
+          onClick={fullscreen.toggle}
+          title="Exit fullscreen"
+          aria-label="Exit fullscreen"
+          className="absolute top-3 right-3 rounded-lg bg-black/50 p-2 text-white opacity-60 transition-opacity hover:opacity-100"
+        >
+          <Minimize className="h-5 w-5" />
+        </button>
+      )}
+    </>
+  );
+
+  const nativeCues = useMemo<NativeCue[]>(() => {
+    if (!videoInfo?.segments.length) return [];
+    const cues: NativeCue[] = [];
+    videoInfo.segments.forEach((segment, index) => {
+      if (subtitlePrefs.showOriginal) {
+        cues.push({
+          startMs: segment.startMs,
+          endMs: segment.endMs,
+          text: segment.text,
+          position: 'bottom',
+        });
+      }
+      const english = translation.translations[index];
+      if (subtitlePrefs.showEnglish && english) {
+        cues.push({
+          startMs: segment.startMs,
+          endMs: segment.endMs,
+          text: english,
+          position: 'top',
+        });
+      }
+    });
+    return cues;
+  }, [
+    videoInfo?.segments,
+    translation.translations,
+    subtitlePrefs.showOriginal,
+    subtitlePrefs.showEnglish,
+  ]);
 
   // Editing rewrites the flattened text, which would desync the timestamped
   // segments — so transcript correction is disabled for MVP (#334 follow-up).
@@ -514,7 +631,20 @@ export default function MarkdownReader({
         ) : transcript ? (
           <>
             <div className="sticky top-0 z-10 mx-auto max-w-[46em] bg-card px-4 pt-4 pb-2 sm:px-8">
-              <YouTubePlayer videoId={transcript.meta.videoId} seekTarget={seekTarget} />
+              <YouTubePlayer
+                videoId={transcript.meta.videoId}
+                seekTarget={seekTarget}
+                onTimeUpdate={handleYouTubeTimeUpdate}
+                overlay={playerOverlay}
+                frameRef={playerFrameRef}
+              />
+              <SubtitleToolbar
+                prefs={subtitlePrefs}
+                translation={translation}
+                playerToggles
+                onFullscreen={fullscreen.toggle}
+                className="mt-2"
+              />
               <a
                 href={transcript.meta.sourceUrl}
                 target="_blank"
@@ -544,6 +674,8 @@ export default function MarkdownReader({
               onClearPhrase={clearPhraseHighlight}
               onSeek={handleSeek}
               onAddLine={onAddLine}
+              translations={translation.translations}
+              transcriptLanguage={subtitlePrefs.transcriptLanguage}
             />
           </>
         ) : videoTranscriptSegments ? (
@@ -556,6 +688,16 @@ export default function MarkdownReader({
                 onTimeUpdate={handleVideoTimeUpdate}
                 onPause={() => setVideoPlaying(false)}
                 onPlay={() => setVideoPlaying(true)}
+                overlay={playerOverlay}
+                frameRef={playerFrameRef}
+                nativeCues={nativeCues}
+              />
+              <SubtitleToolbar
+                prefs={subtitlePrefs}
+                translation={translation}
+                playerToggles
+                onFullscreen={fullscreen.toggle}
+                className="mt-2"
               />
               {/* Mode toggle + shadow controls */}
               <div className="mt-2 flex items-center justify-between">
@@ -625,6 +767,8 @@ export default function MarkdownReader({
               onClearPhrase={clearPhraseHighlight}
               onSeek={handleSeek}
               onAddLine={onAddLine}
+              translations={translation.translations}
+              transcriptLanguage={subtitlePrefs.transcriptLanguage}
             />
           </>
         ) : (

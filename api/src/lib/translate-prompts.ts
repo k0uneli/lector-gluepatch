@@ -126,3 +126,26 @@ Required fields: translation. All other fields are optional — only include the
 
 Be specific and concrete in idiomaticMeaning and usageNotes — avoid vague phrases like 'commonly used' or 'has a special meaning'.`;
 }
+
+/**
+ * Subtitle translation for one batch of consecutive transcript lines. The reply
+ * is `{"translations": {"1": "...", ...}}`, keyed by the numbers in `lines`.
+ */
+export function buildTranscriptTranslationPrompt(
+  langName: string,
+  lines: string[],
+  context: string[],
+): string {
+  const contextSection = context.length
+    ? `Earlier lines, for context only (do not translate these):\n${context.map((line) => `- ${line}`).join('\n')}\n\n`
+    : '';
+  const numbered = lines.map((line, index) => `${index + 1}. ${line}`).join('\n');
+  return `You translate ${langName} subtitles into natural English subtitles for a language learner.
+
+The lines below are consecutive subtitles from one video or recording. Use the surrounding lines to understand each one, but translate every numbered line on its own: do not merge, split, skip, or reorder lines. Keep each translation about as short as its source line.
+
+${contextSection}Lines to translate:
+${numbered}
+
+Return ONLY a JSON object of the form {"translations": {"1": "...", "2": "..."}} with one English string for each of the ${lines.length} numbered lines.`;
+}

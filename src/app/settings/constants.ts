@@ -10,4 +10,7 @@ export const SETTINGS_KEYS = {
   ANNOTATION_MODE: 'lector-annotation-mode',
   PROSE_STYLE: 'lector-prose-style',
   SIDEBAR_COLLAPSED: 'lector-sidebar-collapsed',
+  SUBTITLES_ORIGINAL: 'lector-subtitles-original',
+  SUBTITLES_ENGLISH: 'lector-subtitles-english',
+  TRANSCRIPT_LANGUAGE: 'lector-transcript-language',
 } as const;

@@ -30,8 +30,10 @@ import {
   validateOwnedReference,
   validateSafeInteger,
 } from '../lib/persisted-input';
+import lessonTranslations from './lesson-translations';
 
 const app = new Hono();
+app.route('/', lessonTranslations);
 
 // GET /api/lessons/:id
 // By-id routes scope to the active language (defense-in-depth): a stale

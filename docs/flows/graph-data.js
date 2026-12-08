@@ -388,6 +388,12 @@
     summary: "Cues on lessons.segments JSON. YouTube iframe seek. Import is the Library domain.",
     steps: ["file:youtube-player", "file:transcript-reader", "fn:read-handleWordClick"],
   });
+  N("flow:subtitles", "flow", "Subtitles and English transcript", {
+    domain: "listen",
+    md: "listen.md#subtitles-and-english-transcript",
+    summary: "Captions over the YouTube or video player, AI English on top, and an Original / English / Both transcript in the reader and listen-along.",
+    steps: ["file:subtitles", "route:lessons-translations-post", "fn:getProvider", "table:lessons", "file:transcript-reader", "file:listen-along"],
+  });
   N("flow:anki-push", "flow", "Push to Anki", {
     domain: "anki",
     md: "anki.md#push-to-anki",
@@ -580,6 +586,8 @@
   N("fn:createPodcastVoice", "fn", "createPodcastVoice", { path: "api/src/lib/podcast/engines.ts" });
   N("fn:renderParagraph", "fn", "renderParagraph", { path: "api/src/lib/podcast/audio.ts" });
   N("file:youtube-player", "file", "YouTubePlayer", { path: "src/components/YouTubePlayer/index.tsx", domain: "listen" });
+  N("file:subtitles", "file", "Subtitles", { path: "src/components/Subtitles/hooks.ts", domain: "listen" });
+  N("file:route-lesson-translations", "file", "lesson-translations.ts", { path: "api/src/routes/lesson-translations.ts", domain: "listen" });
   N("file:anki-client", "file", "anki.ts", { path: "src/lib/anki.ts", domain: "anki" });
   N("file:anki-queue", "file", "anki-queue.ts", { path: "src/lib/anki-queue.ts", domain: "anki" });
   N("file:anki-transport", "file", "anki-transport.ts", { path: "src/lib/anki-transport.ts", domain: "anki" });
@@ -789,6 +797,8 @@
   N("route:lessons-segments", "route", "GET /api/lessons/:id/segments", { path: "api/src/routes/lessons.ts" });
   N("route:lessons-audio", "route", "GET /api/lessons/:id/audio", { path: "api/src/routes/lessons.ts" });
   N("route:lessons-clip", "route", "GET /api/lessons/:id/clip", { path: "api/src/routes/lessons.ts" });
+  N("route:lessons-translations-get", "route", "GET /api/lessons/:id/translations", { path: "api/src/routes/lesson-translations.ts" });
+  N("route:lessons-translations-post", "route", "POST /api/lessons/:id/translations", { path: "api/src/routes/lesson-translations.ts" });
   N("route:known-words-get", "route", "GET /api/known-words", { path: "api/src/routes/known-words.ts" });
   N("route:known-words-post", "route", "POST /api/known-words", { path: "api/src/routes/known-words.ts" });
   N("route:import-epub", "route", "POST /api/import/epub", { path: "api/src/routes/import.ts" });
@@ -977,7 +987,7 @@
   domainFlows("practice", ["flow:practice-word", "flow:dictation", "flow:recall", "flow:reading-challenge", "flow:voice-cloze", "flow:cloze-drills", "flow:forms-drill", "flow:blacklist"]);
   domainFlows("journal", ["flow:journal-submit", "flow:journal-draft"]);
   domainFlows("tutor", ["flow:tutor-chat", "flow:conversation", "flow:cloze-explain"]);
-  domainFlows("listen", ["flow:speak-word", "flow:listen-along", "flow:podcast", "flow:youtube-captions"]);
+  domainFlows("listen", ["flow:speak-word", "flow:listen-along", "flow:podcast", "flow:youtube-captions", "flow:subtitles"]);
   domainFlows("anki", ["flow:anki-push", "flow:anki-sync"]);
   domainFlows("onboarding", ["flow:language-setup", "flow:add-language"]);
   domainFlows("stats", ["flow:daily-stats", "flow:fluency-radar"]);
@@ -1391,6 +1401,19 @@
   edge("flow:youtube-captions", "file:youtube-player", "starts");
   edge("file:markdown-reader", "file:youtube-player", "uses");
   edge("file:transcript-reader", "fn:read-handleWordClick", "calls");
+  edge("flow:subtitles", "file:subtitles", "starts");
+  edge("file:markdown-reader", "file:subtitles", "uses");
+  edge("file:listen-along", "file:subtitles", "uses");
+  edge("file:subtitles", "route:lessons-translations-get", "http");
+  edge("file:subtitles", "route:lessons-translations-post", "http");
+  edge("route:lessons-translations-get", "file:route-lesson-translations", "in");
+  edge("route:lessons-translations-post", "file:route-lesson-translations", "in");
+  edge("route:lessons-translations-get", "table:lessons", "reads");
+  edge("route:lessons-translations-post", "table:lessons", "writes");
+  edge("route:lessons-translations-post", "table:transcript_segments", "reads");
+  edge("route:lessons-translations-post", "fn:getProvider", "calls");
+  edge("flow:youtube-captions", "flow:subtitles", "then");
+  edge("flow:listen-along", "flow:subtitles", "then");
 
   // ── Anki ──────────────────────────────────────────────────────────────────
 
