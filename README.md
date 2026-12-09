@@ -84,7 +84,7 @@ If you do not want to run a server, use the hosted app at [app.lector.dev](https
 - **Conversation.** Talk with an AI partner in your target language. Speak into the microphone or type. The partner uses the words that you marked. Tap a word in any message for its definition, and add it to Anki. Turn on corrections to see the mistakes in your own messages marked in red, with an explanation. Conversations are saved, so you can go back to them. You can listen to a whole conversation as one recording of your voice and the partner's voice, and you can delete that recording or the conversation. In Settings, set the most new words a reply can use (3% by default), the voice that reads replies (Google Cloud, a local speech server such as Chatterbox, or ElevenLabs), and whether a spoken reply ends when you press stop or after a pause, and how long that pause is (2.5 seconds by default). Speech input is for self-hosted installs. Conversation needs an AI provider.
 - **Podcast.** Make an episode from a chapter of a book, in the style of a slow-reading podcast. Each sentence is read slowly, then the narrator explains in English the words that you have not learned yet, with grammar and figures of speech. Each paragraph ends with a reading at normal speed, then an English translation. Simple mode in Settings makes a shorter episode: each sentence is read, then its English translation, then the sentence again. The episode plays as a listen-along lesson, so you can look up and save words from its transcript. Each book is a private podcast feed for a phone app on a self-hosted install. The script needs an AI provider. The voice uses Google Cloud, a local speech server on your own GPU, or ElevenLabs.
 - **Vocabulary.** Save words as you read. Track known and learning states. Save phrases as well as single words.
-- **Anki.** The [Lector Sync add-on](https://ankiweb.net/shared/info/1098736891) on AnkiWeb is the recommended integration. The add-on code is `1098736891`. Cloud mode and a remote HTTPS self-host always use it. A local self-host can instead push cards to AnkiConnect on the computer that runs Anki. Reviews in Anki can update mastery in Lector.
+- **Anki.** The [Lector Sync add-on](https://ankiweb.net/shared/info/1098736891) on AnkiWeb is the recommended integration. The add-on code is `1098736891`. Cloud mode and a remote HTTPS self-host always use it. A local self-host can instead push cards to AnkiConnect, from the browser or through the Lector server. Through the server, a phone adds cards to the Anki next to the server. Reviews in Anki can raise word levels in Lector. Sync with Anki on the Vocabulary page reads Anki and does not change it. Each card updates its word in that card's own language.
 - **Tutor and journal.** Ask grammar questions in plain language. Write in the target language. The tutor returns corrections. Use the Claude API or a local model.
 - **Listen.** Optional text-to-speech (TTS). YouTube captions stay timestamped. A podcast upload can become a transcript and a listen-along lesson. A YouTube video or an uploaded video shows subtitles in the player, with an AI English translation above them. You can show a transcript in the original language, in English, or in both. The transcript can scroll with the playback. English needs an AI provider.
 - **Data.** SQLite on your server. Export and restore from Settings. The self-host does not need a cloud account.
@@ -134,7 +134,7 @@ See [lector.dev/docs/languages](https://lector.dev/docs/languages/) for pack sta
 
 ## Anki
 
-Two transports exist. Open Settings, then Anki Integration, then Connection.
+Three transports exist. Open Settings, then Anki Integration, then Connection.
 
 **AnkiConnect for a local self-host.** The browser talks to AnkiConnect on `localhost:8765`. Install the [AnkiConnect add-on](https://ankiweb.net/shared/info/2055492159). Allow your app origin:
 
@@ -143,6 +143,8 @@ Two transports exist. Open Settings, then Anki Integration, then Connection.
   "webCorsOriginList": ["http://localhost:3400", "http://localhost:3456"]
 }
 ```
+
+**AnkiConnect through the server, for a phone or another device.** Select AnkiConnect (server). The browser sends each AnkiConnect call to the Lector API, and the API sends it to `ANKI_CONNECT_URL`. Each device then adds cards to that Anki. Set deck names on each device. In Docker, `localhost` is the container. Set `ANKI_CONNECT_URL` to an address of the host that the container can reach. AnkiConnect listens only on `127.0.0.1` by default, so forward a port to it or change `webBindAddress`.
 
 **Lector Sync add-on for cloud mode or a remote HTTPS self-host.** A page on HTTPS cannot call `localhost` on the computer that runs Anki. The add-on runs inside Anki Desktop. It pulls queued cards onto `Lector` note types. It writes review states back to Lector. Point `api_url` at your Lector origin.
 

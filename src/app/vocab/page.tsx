@@ -13,16 +13,14 @@ import {
   getAllCollections,
   deleteVocabEntry,
   markVocabPushedToAnki,
-  saveVocab,
   bulkDeleteVocabEntries,
 } from '@/lib/data-layer';
 import {
   addBasicCard,
   addClozeCard,
   addFormattedNote,
-  syncWordStates,
-  reconcileAnkiStates,
-  findNewAnkiWords,
+  collectAnkiReviews,
+  syncAnkiStates,
   isAnkiConnected,
   getDeckNames,
 } from '@/lib/anki';
@@ -352,41 +350,15 @@ export default function VocabPage() {
     }
 
     try {
-      // Scoped to lector-tagged cards only (see syncWordStates) — the deck
-      // configuration is used for exporting, not for back-sync.
-      const ankiStates = await syncWordStates();
-
-      // Upgrade existing entries.
-      const upgrades = reconcileAnkiStates(entries, ankiStates);
-      for (const { id, newState } of upgrades) {
-        await updateVocabState(id, newState);
-      }
-
-      // Create vocab entries for Anki words not yet in lector.
-      const now = new Date();
-      const newWords = findNewAnkiWords(entries, ankiStates);
-      for (const { text, state, sentence, translation } of newWords) {
-        await saveVocab({
-          id: crypto.randomUUID(),
-          text,
-          type: 'word',
-          sentence,
-          translation,
-          state,
-          stateUpdatedAt: now,
-          reviewCount: 0,
-          createdAt: now,
-          pushedToAnki: true,
-        });
-      }
-
+      // Reads cards from Anki; the levels change in Lector only.
+      const reviews = await collectAnkiReviews();
+      const result = await syncAnkiStates(reviews);
       await loadData();
 
-      // Always surface the upgrade count (even 0) so a no-op sync still reads
-      // clearly; only mention imports when some words were actually created.
-      const parts = [`upgraded ${upgrades.length}`];
-      if (newWords.length) parts.push(`imported ${newWords.length} from Anki`);
-      const cardCount = ankiStates.size;
+      const parts = [`upgraded ${result.updated}`];
+      if (result.created) parts.push(`imported ${result.created} from Anki`);
+      if (result.skipped) parts.push(`skipped ${result.skipped} (language unknown)`);
+      const cardCount = reviews.length;
       toast.success(
         `Synced ${cardCount} Anki card${cardCount === 1 ? '' : 's'} — ${parts.join(', ')}.`,
         { duration: 5000 },
@@ -395,7 +367,7 @@ export default function VocabPage() {
       console.error('Failed to sync with Anki:', error);
       toast.error('Failed to sync with Anki', { duration: 5000 });
     }
-  }, [entries, ankiConnected, router]);
+  }, [ankiConnected, router]);
 
   const openAnkiSetup = useCallback(() => {
     finishPostOnboardingTour();

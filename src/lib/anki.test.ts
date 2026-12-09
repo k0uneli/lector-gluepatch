@@ -1,6 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { ankiCardToState, reconcileAnkiStates, findNewAnkiWords } from './anki';
-import type { WordState } from '@/types';
+import { describe, it, expect, vi } from 'vitest';
+import { ankiCardToState } from './anki';
 
 describe('ankiCardToState', () => {
   it('New (type 0) → null (no learning signal yet)', () => {
@@ -32,154 +31,58 @@ describe('ankiCardToState', () => {
   });
 });
 
-describe('reconcileAnkiStates', () => {
-  const anki = (type: number, interval: number) => ({ type, interval });
+describe('AnkiConnect routing', () => {
+  const settings = (values: Record<string, unknown>) => (url: string) =>
+    Response.json(values[url.split('/api/settings/')[1]] ?? null);
 
-  it('upgrades new → known when card is Mature', () => {
-    const entries = [{ id: '1', text: 'hond', state: 'new' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['hond', anki(2, 25)]]));
-    expect(updates).toEqual([{ id: '1', newState: 'known' }]);
-  });
+  async function sentTo(values: Record<string, unknown>): Promise<string[]> {
+    const { refreshAnkiUrl, getDeckNames } = await import('./anki');
+    refreshAnkiUrl();
+    const posts: string[] = [];
+    const answer = settings(values);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/settings/')) return answer(url);
+        posts.push(`${init?.method} ${url}`);
+        return Response.json({ result: ['Default'], error: null });
+      }),
+    );
+    expect(await getDeckNames()).toEqual(['Default']);
+    vi.unstubAllGlobals();
+    return posts;
+  }
 
-  it('ignores a New card — leaves the entry unchanged', () => {
-    const entries = [{ id: '1', text: 'kat', state: 'new' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['kat', anki(0, 0)]]));
-    expect(updates).toHaveLength(0);
-  });
-
-  it('upgrades new → level1 for a Learning card', () => {
-    const entries = [{ id: '1', text: 'vis', state: 'new' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['vis', anki(1, 0)]]));
-    expect(updates).toEqual([{ id: '1', newState: 'level1' }]);
-  });
-
-  it('upgrades new → level2 for a Relearning card', () => {
-    const entries = [{ id: '1', text: 'voël', state: 'new' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['voël', anki(3, 0)]]));
-    expect(updates).toEqual([{ id: '1', newState: 'level2' }]);
-  });
-
-  it('upgrades new → level4 for a Young card', () => {
-    const entries = [{ id: '1', text: 'boom', state: 'new' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['boom', anki(2, 10)]]));
-    expect(updates).toEqual([{ id: '1', newState: 'level4' }]);
-  });
-
-  it('does not upgrade when current state already matches', () => {
-    const entries = [{ id: '1', text: 'maan', state: 'level4' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['maan', anki(2, 10)]]));
-    expect(updates).toHaveLength(0);
-  });
-
-  it('never demotes — known stays known when Anki also says known (Mature)', () => {
-    const entries = [{ id: '1', text: 'son', state: 'known' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['son', anki(2, 25)]]));
-    expect(updates).toHaveLength(0);
-  });
-
-  it('never demotes — known stays when Anki says Relearning (level2)', () => {
-    const entries = [{ id: '1', text: 'see', state: 'known' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['see', anki(3, 0)]]));
-    expect(updates).toHaveLength(0);
-  });
-
-  it('skips ignored entries even when Anki has a Mature card', () => {
-    const entries = [{ id: '1', text: 'grond', state: 'ignored' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['grond', anki(2, 100)]]));
-    expect(updates).toHaveLength(0);
-  });
-
-  it('skips words absent from Anki', () => {
-    const entries = [{ id: '1', text: 'veld', state: 'new' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map());
-    expect(updates).toHaveLength(0);
-  });
-
-  it('matches case-insensitively', () => {
-    const entries = [{ id: '1', text: 'Hond', state: 'new' as WordState }];
-    const updates = reconcileAnkiStates(entries, new Map([['hond', anki(2, 25)]]));
-    expect(updates).toEqual([{ id: '1', newState: 'known' }]);
-  });
-
-  it('handles multiple entries independently', () => {
-    const entries = [
-      { id: '1', text: 'a', state: 'new' as WordState },
-      { id: '2', text: 'b', state: 'level3' as WordState },
-      { id: '3', text: 'c', state: 'ignored' as WordState },
-    ];
-    const ankiStates = new Map([
-      ['a', anki(2, 25)],  // Mature → known: upgrades new
-      ['b', anki(2, 25)],  // Mature → known: upgrades level3
-      ['c', anki(2, 25)],  // ignored: skipped
+  it('posts to the ankiConnectUrl setting by default', async () => {
+    expect(await sentTo({ ankiConnectUrl: 'http://127.0.0.1:8765' })).toEqual([
+      'POST http://127.0.0.1:8765',
     ]);
-    const updates = reconcileAnkiStates(entries, ankiStates);
-    expect(updates).toHaveLength(2);
-    expect(updates.find((u) => u.id === '1')?.newState).toBe('known');
-    expect(updates.find((u) => u.id === '2')?.newState).toBe('known');
-    expect(updates.find((u) => u.id === '3')).toBeUndefined();
-  });
-});
-
-describe('findNewAnkiWords', () => {
-  const ankiWord = (type: number, interval: number) => ({
-    type, interval, sentence: 'Die hond blaf.', translation: 'The dog barks.',
   });
 
-  it('returns words in Anki that are absent from lector', () => {
-    const existing = [{ text: 'kat' }];
-    const ankiStates = new Map([
-      ['kat', ankiWord(2, 25)],   // already in lector
-      ['hond', ankiWord(2, 25)],  // not in lector
-    ]);
-    const result = findNewAnkiWords(existing, ankiStates);
-    expect(result).toHaveLength(1);
-    expect(result[0].text).toBe('hond');
-    expect(result[0].state).toBe('known');
+  it('posts through the API when the transport is server', async () => {
+    const posts = await sentTo({
+      ankiTransport: 'server',
+      ankiConnectUrl: 'http://127.0.0.1:8765',
+    });
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatch(/^POST http:\/\/[^/]+\/api\/anki$/);
   });
 
-  it('maps the Anki type to the correct state for new words (and skips New cards)', () => {
-    const existing: { text: string }[] = [];
-    const ankiStates = new Map([
-      ['nuut', ankiWord(0, 0)],    // New → skipped (not imported)
-      ['leer', ankiWord(1, 0)],    // Learning → level1
-      ['jong', ankiWord(2, 10)],   // Young → level4
-      ['ryp', ankiWord(2, 25)],    // Mature → known
-    ]);
-    const result = findNewAnkiWords(existing, ankiStates);
-    expect(result.find((w) => w.text === 'nuut')).toBeUndefined();
-    expect(result.find((w) => w.text === 'leer')?.state).toBe('level1');
-    expect(result.find((w) => w.text === 'jong')?.state).toBe('level4');
-    expect(result.find((w) => w.text === 'ryp')?.state).toBe('known');
-    expect(result).toHaveLength(3);
-  });
-
-  it('does not import a word whose only Anki card is New', () => {
-    const result = findNewAnkiWords([], new Map([['splinternuut', ankiWord(0, 0)]]));
-    expect(result).toHaveLength(0);
-  });
-
-  it('returns empty when all Anki words already exist in lector', () => {
-    const existing = [{ text: 'hond' }, { text: 'kat' }];
-    const ankiStates = new Map([
-      ['hond', ankiWord(2, 25)],
-      ['kat', ankiWord(2, 30)],
-    ]);
-    expect(findNewAnkiWords(existing, ankiStates)).toHaveLength(0);
-  });
-
-  it('matches case-insensitively (existing entry "Hond" prevents import of "hond")', () => {
-    const existing = [{ text: 'Hond' }];
-    const ankiStates = new Map([['hond', ankiWord(2, 25)]]);
-    expect(findNewAnkiWords(existing, ankiStates)).toHaveLength(0);
-  });
-
-  it('carries sentence and translation from the Anki card', () => {
-    const existing: { text: string }[] = [];
-    const ankiStates = new Map([
-      ['boom', { type: 2, interval: 25, sentence: 'Die boom is groot.', translation: 'The tree is big.' }],
-    ]);
-    const result = findNewAnkiWords(existing, ankiStates);
-    expect(result[0].sentence).toBe('Die boom is groot.');
-    expect(result[0].translation).toBe('The tree is big.');
+  it('surfaces the error the API relays', async () => {
+    const { refreshAnkiUrl, getDeckNames } = await import('./anki');
+    refreshAnkiUrl();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/api/settings/ankiTransport')
+          ? Response.json('server')
+          : String(input).includes('/api/settings/')
+            ? Response.json(null)
+            : Response.json({ result: null, error: 'Action not allowed' }, { status: 403 }),
+      ),
+    );
+    await expect(getDeckNames()).rejects.toThrow('AnkiConnect error: Action not allowed');
+    vi.unstubAllGlobals();
   });
 });

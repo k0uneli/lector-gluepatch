@@ -82,9 +82,11 @@ describe('settings write validation (#233)', () => {
     expect(storedValue('totallyMadeUp')).toBeUndefined();
   });
 
-  test('ankiTransport accepts only the two transports (#241)', async () => {
+  test('ankiTransport accepts only the three transports (#241)', async () => {
     expect((await putKey('ankiTransport', 'addon')).status).toBe(200);
     expect(storedValue('ankiTransport')).toBe(JSON.stringify('addon'));
+    expect((await putKey('ankiTransport', 'server')).status).toBe(200);
+    expect(storedValue('ankiTransport')).toBe(JSON.stringify('server'));
     expect((await putKey('ankiTransport', 'ankiconnect')).status).toBe(200);
 
     expect((await putKey('ankiTransport', 'carrier-pigeon')).status).toBe(400);

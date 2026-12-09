@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { addFormattedNote, addSentenceCard, syncWordStates, SENTENCE_CARD_TAG } from './anki';
+import { addFormattedNote, addSentenceCard, collectAnkiReviews, SENTENCE_CARD_TAG } from './anki';
 import type { AnkiNoteFormats } from './anki-formats';
 
 interface AnkiBody {
@@ -19,6 +19,8 @@ function stubServers(
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/settings/ankiConnectUrl')) return Response.json(null);
+    if (url.endsWith('/api/settings/ankiTransport')) return Response.json(null);
+    if (url.endsWith('/api/settings/enabledLanguages')) return Response.json(['ru', 'el']);
     if (url.endsWith('/api/settings/ankiNoteFormats')) return Response.json(formats);
     if (url.endsWith('/api/tts')) {
       const { text } = JSON.parse(String(init?.body)) as { text: string };
@@ -30,8 +32,14 @@ function stubServers(
     }
     const body = JSON.parse(String(init?.body)) as AnkiBody;
     ankiCalls.push(body);
+    const query = String(body.params?.query ?? '');
+    const tagged = query.match(/^tag:lector-(\w+)$/);
     const results: Record<string, unknown> = {
-      findCards: cards.map((_, i) => i + 1),
+      findCards: tagged
+        ? (cards as Array<{ cardId: number; tag?: string }>)
+            .filter((card) => card.tag === tagged[1])
+            .map((card) => card.cardId)
+        : cards.map((_, i) => i + 1),
       cardsInfo: cards,
       createDeck: 1,
       storeMediaFile: body.params?.filename,
@@ -50,7 +58,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('syncWordStates with card formats', () => {
+describe('collectAnkiReviews', () => {
   it('reads the mapped word field, and skips a configured card with no word', async () => {
     stubServers(
       {
@@ -84,9 +92,47 @@ describe('syncWordStates with card formats', () => {
       ],
     );
 
-    const states = await syncWordStates();
-    expect([...states.keys()].sort()).toEqual(['дом', 'кот']);
-    expect(states.get('кот')?.sentence).toBe('Мой кот');
+    const items = await collectAnkiReviews();
+    expect(items.map((item) => item.word).sort()).toEqual(['дом', 'кот']);
+    expect(items.find((item) => item.word === 'кот')?.sentence).toBe('Мой кот');
+  });
+
+  it('takes the language from the card tag, sends the note id, and leaves out New cards', async () => {
+    const calls = stubServers({}, [
+      {
+        ...REVIEWED,
+        cardId: 1,
+        note: 501,
+        tag: 'el',
+        modelName: 'Basic',
+        fields: { Front: { value: '<b>σπίτι</b>', order: 0 } },
+      },
+      {
+        ...REVIEWED,
+        cardId: 2,
+        note: 502,
+        modelName: 'Basic',
+        fields: { Front: { value: '<b>дом</b>', order: 0 } },
+      },
+      {
+        ...REVIEWED,
+        type: 0,
+        interval: 0,
+        cardId: 3,
+        note: 503,
+        tag: 'ru',
+        modelName: 'Basic',
+        fields: { Front: { value: '<b>кот</b>', order: 0 } },
+      },
+    ]);
+
+    const items = await collectAnkiReviews();
+    expect(items).toEqual([
+      expect.objectContaining({ noteId: 501, word: 'σπίτι', lang: 'el', type: 2, interval: 30 }),
+      expect.objectContaining({ noteId: 502, word: 'дом' }),
+    ]);
+    expect(items[1]).not.toHaveProperty('lang');
+    expect(new Set(calls.map((call) => call.action))).toEqual(new Set(['findCards', 'cardsInfo']));
   });
 });
 

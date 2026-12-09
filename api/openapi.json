@@ -915,6 +915,153 @@
         "x-token-scope": "anki:write"
       }
     },
+    "/api/anki/sync-states": {
+      "post": {
+        "operationId": "postApiAnkiSyncStates",
+        "summary": "Raise word levels from Anki review states",
+        "description": "Takes the review state of cards that Lector added to Anki, as the browser reads them through AnkiConnect. A card matches its word by note ID, then by word in its language. A level only goes up. A studied word that Lector does not have is added. A card without a language whose word is in no language or in more than one is skipped. Nothing is written to Anki.",
+        "tags": [
+          "Anki"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reviews": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "noteId": {
+                          "type": "integer",
+                          "description": "The Anki note ID."
+                        },
+                        "word": {
+                          "type": "string"
+                        },
+                        "lang": {
+                          "type": "string",
+                          "description": "A language code, from the card tag."
+                        },
+                        "type": {
+                          "type": "integer",
+                          "description": "Anki card type: 0 new, 1 learning, 2 review, 3 relearning."
+                        },
+                        "interval": {
+                          "type": "integer",
+                          "description": "Days."
+                        },
+                        "sentence": {
+                          "type": "string"
+                        },
+                        "translation": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "interval"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "reviews"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "How many entries changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "updated": {
+                      "type": "integer"
+                    },
+                    "created": {
+                      "type": "integer"
+                    },
+                    "unchanged": {
+                      "type": "integer"
+                    },
+                    "skipped": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is malformed, or a field is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credential is missing, invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token does not carry the scope this endpoint needs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A plan limit or a rate limit stopped the call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanLimitError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The API failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PersonalAccessToken": []
+          },
+          {
+            "SessionCookie": []
+          }
+        ],
+        "x-token-scope": "anki:write"
+      }
+    },
     "/api/byok": {
       "delete": {
         "operationId": "deleteApiByok",

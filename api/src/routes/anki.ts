@@ -3,7 +3,7 @@ import { getCurrentUserId } from '../lib/user';
 import { db, VocabRow, AnkiCardType, WordState } from '../db';
 import { getActiveLanguageCode, packForLanguage, resolveLanguage } from '../lib/active-language';
 import { getTodayDate } from '../lib/dates';
-import { foldWord, getLanguageConfig } from '../lib/languages';
+import { foldWord, getLanguageConfig, type LanguageCode } from '../lib/languages';
 import {
   ankiCardToState,
   buildClozeText,
@@ -50,21 +50,39 @@ const PROXY_ALLOWED_ACTIONS = new Set([
   'version',
   'deckNames',
   'createDeck',
+  'modelNames',
+  'modelFieldNames',
   'addNote',
+  'storeMediaFile',
   'findCards',
   'cardsInfo',
   'sync',
   'getNumCardsReviewedByDay',
 ]);
 
-async function ankiRequest(action: string, params?: Record<string, unknown>) {
+// storeMediaFile's `path` and `url` forms make Anki read a local file or fetch a URL.
+function proxyParamsError(action: string, params?: Record<string, unknown>): string | null {
+  if (action !== 'storeMediaFile') return null;
+  if (typeof params?.data !== 'string' || 'path' in params || 'url' in params) {
+    return 'storeMediaFile accepts only inline base64 data';
+  }
+  return null;
+}
+
+// Milliseconds. Anki answers on its main thread, which a sync can hold for seconds.
+const PROXY_TIMEOUT_MS = 15_000;
+const CHECK_TIMEOUT_MS = 2500;
+
+async function ankiRequest(
+  action: string,
+  params?: Record<string, unknown>,
+  timeoutMs = CHECK_TIMEOUT_MS,
+) {
   const res = await fetch(ANKI_CONNECT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, version: 6, params }),
-    // Bound the call so a reachable-but-hung AnkiConnect can't stall the route
-    // until the server idle timeout (matches sync-reviews' timeout).
-    signal: AbortSignal.timeout(2500),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`AnkiConnect HTTP error: ${res.status}`);
   return res.json();
@@ -113,7 +131,10 @@ app.post('/', async (c) => {
       );
     }
 
-    const result = await ankiRequest(action, params);
+    const paramsError = proxyParamsError(action, params);
+    if (paramsError) return c.json({ result: null, error: paramsError }, 403);
+
+    const result = await ankiRequest(action, params, PROXY_TIMEOUT_MS);
 
     if (action === 'addNote' && result.error === null) {
       triggerSync();
@@ -665,6 +686,281 @@ function reconcileDeletedNotes(userId: string, inventory: AnkiInventory): number
   return missing.length;
 }
 
+function validateReviewItems(reviews: unknown[]): string | null {
+  for (const [index, raw] of reviews.entries()) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return `reviews[${index}] must be an object`;
+    }
+    const item = raw as ReviewItem;
+    const typeError = validateSafeInteger(item.type, `reviews[${index}].type`, {
+      optional: false,
+      min: 0,
+      max: 3,
+    });
+    if (typeError || !ANKI_REVIEW_TYPES.has(item.type)) {
+      return typeError ?? `reviews[${index}].type is invalid`;
+    }
+    const intervalError = validateSafeInteger(item.interval, `reviews[${index}].interval`, {
+      optional: false,
+    });
+    if (intervalError) return intervalError;
+    const languageError = validateOptionalLanguage(item.lang, `reviews[${index}].lang`);
+    if (languageError) return languageError;
+    if (item.lectorId !== undefined && typeof item.lectorId !== 'string') {
+      return `reviews[${index}].lectorId must be a string`;
+    }
+    if (item.word !== undefined) {
+      const wordError = validateWordKey(item.word, `reviews[${index}].word`);
+      if (wordError) return wordError;
+    }
+    for (const field of ['sentence', 'translation'] as const) {
+      if (item[field] !== undefined && typeof item[field] !== 'string') {
+        return `reviews[${index}].${field} must be a string`;
+      }
+    }
+    const noteIdError = validateSafeInteger(item.noteId, `reviews[${index}].noteId`, {
+      min: 0,
+      nullable: true,
+    });
+    if (noteIdError) return noteIdError;
+  }
+  return null;
+}
+
+type ReconcileOutcome =
+  | { allowed: true; updated: number; created: number; unchanged: number; skipped: number }
+  | {
+      allowed: false;
+      verdict: Extract<ReturnType<typeof entitlements.reserveCount>, { allowed: false }>;
+    };
+
+/**
+ * Upgrade-only reconcile of validated Anki review items into vocab + knownWords.
+ * An item matches by lectorId, then Anki note id, then word in its language.
+ * `unknownLanguage` decides an item with no `lang` and no id match: 'active' files
+ * it under the active language (the add-on's contract); 'skip' accepts only a word
+ * that exists in exactly one language, and counts the rest as skipped.
+ */
+function reconcileReviewItems(
+  userId: string,
+  items: ReviewItem[],
+  unknownLanguage: 'active' | 'skip',
+): ReconcileOutcome {
+  let unchanged = 0;
+  let skipped = 0;
+
+  // Folded comparison happens in app code, never SQL LOWER() (#289).
+  type VocabRef = Pick<VocabRow, 'id' | 'text' | 'state' | 'language'>;
+  const allVocab = db
+    .prepare('SELECT id, text, state, language, ankiNoteId FROM vocab WHERE userId = ?')
+    .all(userId) as Array<VocabRef & { ankiNoteId: number | null }>;
+  const byId = new Map<string, VocabRef>(allVocab.map((v) => [v.id, v]));
+  const byNoteId = new Map<number, VocabRef>();
+  const byWord = new Map<string, VocabRef>();
+  const vocabLanguages = new Set<LanguageCode>();
+  for (const v of allVocab) {
+    const lang = resolveLanguage(v.language, userId);
+    vocabLanguages.add(lang);
+    byWord.set(`${lang}:${foldWord(v.text, getLanguageConfig(lang))}`, v);
+    if (typeof v.ankiNoteId === 'number') byNoteId.set(v.ankiNoteId, v);
+  }
+
+  // A word usually has several cards (basic + cloze); only the strongest signal counts.
+  type Target = {
+    item: ReviewItem;
+    state: WordState;
+    entry?: VocabRef;
+    lang: LanguageCode;
+    folded: string;
+  };
+  const best = new Map<string, Target>();
+  for (const item of items) {
+    const state = ankiCardToState(item.type, item.interval);
+    if (!state) continue; // New card → no learning signal
+
+    const word = typeof item.word === 'string' ? item.word.trim() : '';
+    let entry =
+      (typeof item.lectorId === 'string' && item.lectorId ? byId.get(item.lectorId) : undefined) ??
+      (typeof item.noteId === 'number' ? byNoteId.get(item.noteId) : undefined);
+    let lang: LanguageCode;
+    if (entry) {
+      lang = resolveLanguage(entry.language, userId);
+    } else {
+      if (typeof item.lang === 'string' || unknownLanguage === 'active') {
+        lang = resolveLanguage(typeof item.lang === 'string' ? item.lang : undefined, userId);
+        entry = word ? byWord.get(`${lang}:${foldWord(word, getLanguageConfig(lang))}`) : undefined;
+      } else {
+        const matches = word
+          ? [...vocabLanguages].filter((candidate) =>
+              byWord.has(`${candidate}:${foldWord(word, getLanguageConfig(candidate))}`),
+            )
+          : [];
+        if (matches.length !== 1) {
+          skipped++;
+          continue;
+        }
+        lang = matches[0];
+        entry = byWord.get(`${lang}:${foldWord(word, getLanguageConfig(lang))}`);
+      }
+    }
+
+    const folded = word ? foldWord(word, getLanguageConfig(lang)) : '';
+    const key = entry ? `id:${entry.id}` : folded ? `word:${lang}:${folded}` : '';
+    if (!key) continue;
+    const existing = best.get(key);
+    if (!existing || stateRank(state) > stateRank(existing.state)) {
+      best.set(key, { item, state, entry, lang, folded });
+    }
+  }
+
+  const now = new Date().toISOString();
+  type PlannedReviewWrite =
+    | { kind: 'update'; id: string; state: WordState; word: string; language: string }
+    | {
+        kind: 'create';
+        id: string;
+        state: WordState;
+        word: string;
+        language: string;
+        sentence: string;
+        translation: string;
+        noteId: number | null;
+      };
+  const planned: PlannedReviewWrite[] = [];
+
+  for (const { item, state, entry, lang, folded } of best.values()) {
+    if (entry) {
+      if (entry.state === 'ignored' || stateRank(state) <= stateRank(entry.state)) {
+        unchanged++;
+        continue;
+      }
+      const entryLang = resolveLanguage(entry.language, userId);
+      planned.push({
+        kind: 'update',
+        id: entry.id,
+        state,
+        word: foldWord(entry.text, getLanguageConfig(entryLang)),
+        language: entryLang,
+      });
+      entry.state = state; // keep the planning snapshot honest for repeated targets
+      continue;
+    }
+
+    // Import: a studied card with no matching entry (created in Anki, or the
+    // entry was deleted here).
+    planned.push({
+      kind: 'create',
+      id: randomUUID(),
+      state,
+      word: folded,
+      language: lang,
+      sentence: typeof item.sentence === 'string' ? item.sentence : '',
+      translation: typeof item.translation === 'string' ? item.translation : '',
+      noteId: typeof item.noteId === 'number' ? item.noteId : null,
+    });
+  }
+
+  const creates = planned.filter(
+    (write): write is Extract<PlannedReviewWrite, { kind: 'create' }> => write.kind === 'create',
+  );
+  const knownExisting = new Set(
+    (
+      db.prepare('SELECT word, language FROM knownWords WHERE userId = ?').all(userId) as Array<{
+        word: string;
+        language: string;
+      }>
+    ).map((row) => `${row.language}:${row.word}`),
+  );
+  const plannedKnown = new Map<string, { word: string; language: string }>();
+  for (const write of planned) {
+    plannedKnown.set(`${write.language}:${write.word}`, {
+      word: write.word,
+      language: write.language,
+    });
+  }
+  const newKnown = [...plannedKnown.entries()]
+    .filter(([key]) => !knownExisting.has(key))
+    .map(([, value]) => value);
+  const vocabGrowth = creates.reduce(
+    (total, write) =>
+      total +
+      vocabContentBytes({
+        text: write.word,
+        sentence: write.sentence,
+        translation: write.translation,
+      }),
+    0,
+  );
+  const knownGrowth = newKnown.reduce((total, row) => total + utf8Bytes(row.word), 0);
+  const largestVocab = creates.reduce(
+    (largest, write) =>
+      Math.max(
+        largest,
+        vocabContentBytes({
+          text: write.word,
+          sentence: write.sentence,
+          translation: write.translation,
+        }),
+      ),
+    0,
+  );
+  const largestKnown = newKnown.reduce((largest, row) => Math.max(largest, utf8Bytes(row.word)), 0);
+  const checks: AtomicLimitCheck[] = [
+    ...(creates.length > 0
+      ? [{ metric: 'maxVocabEntries' as const, requested: creates.length }]
+      : []),
+    ...growingRowCheck('maxVocabEntryBytes', largestVocab),
+    ...aggregateGrowthCheck('maxVocabTextBytesTotal', vocabGrowth),
+    ...(newKnown.length > 0
+      ? [{ metric: 'maxKnownWords' as const, requested: newKnown.length }]
+      : []),
+    ...growingRowCheck('maxKnownWordBytes', largestKnown),
+    ...aggregateGrowthCheck('maxKnownWordsTextBytesTotal', knownGrowth),
+    ...batchGrowthCheck(vocabGrowth + knownGrowth),
+  ];
+
+  const updateState = db.prepare(
+    'UPDATE vocab SET state = ?, stateUpdatedAt = ? WHERE id = ? AND userId = ?',
+  );
+  const upsertKnown = db.prepare(
+    `INSERT INTO knownWords (userId, word, language, state) VALUES (?, ?, ?, ?)
+     ON CONFLICT(userId, word, language) DO UPDATE SET state = excluded.state`,
+  );
+  const insertVocab = db.prepare(`
+    INSERT INTO vocab (id, text, type, sentence, translation, state, stateUpdatedAt, reviewCount, bookId, chapter, createdAt, pushedToAnki, ankiNoteId, language, userId)
+    VALUES (?, ?, 'word', ?, ?, ?, ?, 0, NULL, NULL, ?, 1, ?, ?, ?)
+  `);
+  const verdict = entitlements.reserveCount(userId, checks, () => {
+    for (const write of planned) {
+      if (write.kind === 'update') {
+        updateState.run(write.state, now, write.id, userId);
+      } else {
+        insertVocab.run(
+          write.id,
+          write.word,
+          write.sentence,
+          write.translation,
+          write.state,
+          now,
+          now,
+          write.noteId,
+          write.language,
+          userId,
+        );
+      }
+      upsertKnown.run(userId, write.word, write.language, write.state);
+    }
+  });
+  if (!verdict.allowed) return { allowed: false, verdict };
+  return {
+    allowed: true,
+    updated: planned.length - creates.length,
+    created: creates.length,
+    unchanged,
+    skipped,
+  };
+}
+
 // POST /api/anki/reviews — structured review-state push from the addon: the
 // server-side twin of the browser sync (reconcileAnkiStates + findNewAnkiWords
 // in src/lib/anki.ts), minus the HTML archaeology — the addon reads LectorId/
@@ -730,243 +1026,13 @@ app.post('/reviews', async (c) => {
   let unchanged = 0;
 
   if (Array.isArray(reviews) && reviews.length > 0) {
-    // Dedupe by target first, keeping the highest-rank card — a word usually
-    // has several cards (basic + cloze) and only the strongest signal counts
-    // (same rule as the browser's syncWordStates).
-    const best = new Map<string, { item: ReviewItem; state: WordState }>();
-    for (const [index, raw] of (reviews as unknown[]).entries()) {
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-        return c.json({ error: `reviews[${index}] must be an object` }, 400);
-      }
-      const item = raw as ReviewItem;
-      const typeError = validateSafeInteger(item.type, `reviews[${index}].type`, {
-        optional: false,
-        min: 0,
-        max: 3,
-      });
-      if (typeError || !ANKI_REVIEW_TYPES.has(item.type)) {
-        return c.json({ error: typeError ?? `reviews[${index}].type is invalid` }, 400);
-      }
-      const intervalError = validateSafeInteger(item.interval, `reviews[${index}].interval`, {
-        optional: false,
-      });
-      if (intervalError) return c.json({ error: intervalError }, 400);
-      const languageError = validateOptionalLanguage(item.lang, `reviews[${index}].lang`);
-      if (languageError) return c.json({ error: languageError }, 400);
-      if (item.lectorId !== undefined && typeof item.lectorId !== 'string') {
-        return c.json({ error: `reviews[${index}].lectorId must be a string` }, 400);
-      }
-      if (item.word !== undefined) {
-        const wordError = validateWordKey(item.word, `reviews[${index}].word`);
-        if (wordError) return c.json({ error: wordError }, 400);
-      }
-      for (const field of ['sentence', 'translation'] as const) {
-        if (item[field] !== undefined && typeof item[field] !== 'string') {
-          return c.json({ error: `reviews[${index}].${field} must be a string` }, 400);
-        }
-      }
-      const noteIdError = validateSafeInteger(item.noteId, `reviews[${index}].noteId`, {
-        min: 0,
-        nullable: true,
-      });
-      if (noteIdError) return c.json({ error: noteIdError }, 400);
-      const state = ankiCardToState(item.type, item.interval);
-      if (!state) continue; // New card → no learning signal
-
-      const lang = resolveLanguage(typeof item.lang === 'string' ? item.lang : undefined, userId);
-      const word = typeof item.word === 'string' ? item.word.trim() : '';
-      const key =
-        typeof item.lectorId === 'string' && item.lectorId
-          ? `id:${item.lectorId}`
-          : word
-            ? `word:${lang}:${foldWord(word, getLanguageConfig(lang))}`
-            : '';
-      if (!key) continue;
-
-      const existing = best.get(key);
-      if (!existing || stateRank(state) > stateRank(existing.state)) {
-        best.set(key, { item, state });
-      }
-    }
-
-    // One vocab snapshot per call for the word-fallback resolution — folded
-    // comparison happens in app code, never SQL LOWER() (#289).
-    const allVocab = db
-      .prepare('SELECT id, text, state, language FROM vocab WHERE userId = ?')
-      .all(userId) as Array<Pick<VocabRow, 'id' | 'text' | 'state' | 'language'>>;
-    const byId = new Map(allVocab.map((v) => [v.id, v]));
-    const byWord = new Map<string, Pick<VocabRow, 'id' | 'text' | 'state' | 'language'>>();
-    for (const v of allVocab) {
-      byWord.set(
-        `${v.language}:${foldWord(v.text, getLanguageConfig(resolveLanguage(v.language, userId)))}`,
-        v,
-      );
-    }
-
-    const now = new Date().toISOString();
-    type PlannedReviewWrite =
-      | { kind: 'update'; id: string; state: WordState; word: string; language: string }
-      | {
-          kind: 'create';
-          id: string;
-          state: WordState;
-          word: string;
-          language: string;
-          sentence: string;
-          translation: string;
-          noteId: number | null;
-        };
-    const planned: PlannedReviewWrite[] = [];
-
-    for (const { item, state } of best.values()) {
-      const lang = resolveLanguage(typeof item.lang === 'string' ? item.lang : undefined, userId);
-      const pack = getLanguageConfig(lang);
-      const word = typeof item.word === 'string' ? item.word.trim() : '';
-      const folded = word ? foldWord(word, pack) : '';
-
-      const entry =
-        (typeof item.lectorId === 'string' ? byId.get(item.lectorId) : undefined) ??
-        (folded ? byWord.get(`${lang}:${folded}`) : undefined);
-
-      if (entry) {
-        if (entry.state === 'ignored' || stateRank(state) <= stateRank(entry.state)) {
-          unchanged++;
-          continue;
-        }
-        const entryLang = resolveLanguage(entry.language, userId);
-        planned.push({
-          kind: 'update',
-          id: entry.id,
-          state,
-          word: foldWord(entry.text, getLanguageConfig(entryLang)),
-          language: entryLang,
-        });
-        entry.state = state; // keep the planning snapshot honest for repeated targets
-        continue;
-      }
-
-      if (!folded) {
-        unchanged++;
-        continue;
-      }
-
-      // Import: a studied Lector-note card with no matching entry (created
-      // in Anki, or the entry was deleted here). Mirrors findNewAnkiWords.
-      const noteId = typeof item.noteId === 'number' ? item.noteId : null;
-      const id = randomUUID();
-      const createdRow = {
-        kind: 'create' as const,
-        id,
-        state,
-        word: folded,
-        language: lang,
-        sentence: typeof item.sentence === 'string' ? item.sentence : '',
-        translation: typeof item.translation === 'string' ? item.translation : '',
-        noteId,
-      };
-      planned.push(createdRow);
-      const importedRow = { id, text: folded, state, language: lang };
-      byId.set(id, importedRow);
-      byWord.set(`${lang}:${folded}`, importedRow);
-    }
-
-    const creates = planned.filter(
-      (write): write is Extract<PlannedReviewWrite, { kind: 'create' }> => write.kind === 'create',
-    );
-    const knownExisting = new Set(
-      (
-        db.prepare('SELECT word, language FROM knownWords WHERE userId = ?').all(userId) as Array<{
-          word: string;
-          language: string;
-        }>
-      ).map((row) => `${row.language}:${row.word}`),
-    );
-    const plannedKnown = new Map<string, { word: string; language: string }>();
-    for (const write of planned) {
-      plannedKnown.set(`${write.language}:${write.word}`, {
-        word: write.word,
-        language: write.language,
-      });
-    }
-    const newKnown = [...plannedKnown.entries()]
-      .filter(([key]) => !knownExisting.has(key))
-      .map(([, value]) => value);
-    const vocabGrowth = creates.reduce(
-      (total, write) =>
-        total +
-        vocabContentBytes({
-          text: write.word,
-          sentence: write.sentence,
-          translation: write.translation,
-        }),
-      0,
-    );
-    const knownGrowth = newKnown.reduce((total, row) => total + utf8Bytes(row.word), 0);
-    const largestVocab = creates.reduce(
-      (largest, write) =>
-        Math.max(
-          largest,
-          vocabContentBytes({
-            text: write.word,
-            sentence: write.sentence,
-            translation: write.translation,
-          }),
-        ),
-      0,
-    );
-    const largestKnown = newKnown.reduce(
-      (largest, row) => Math.max(largest, utf8Bytes(row.word)),
-      0,
-    );
-    const checks: AtomicLimitCheck[] = [
-      ...(creates.length > 0
-        ? [{ metric: 'maxVocabEntries' as const, requested: creates.length }]
-        : []),
-      ...growingRowCheck('maxVocabEntryBytes', largestVocab),
-      ...aggregateGrowthCheck('maxVocabTextBytesTotal', vocabGrowth),
-      ...(newKnown.length > 0
-        ? [{ metric: 'maxKnownWords' as const, requested: newKnown.length }]
-        : []),
-      ...growingRowCheck('maxKnownWordBytes', largestKnown),
-      ...aggregateGrowthCheck('maxKnownWordsTextBytesTotal', knownGrowth),
-      ...batchGrowthCheck(vocabGrowth + knownGrowth),
-    ];
-
-    const updateState = db.prepare(
-      'UPDATE vocab SET state = ?, stateUpdatedAt = ? WHERE id = ? AND userId = ?',
-    );
-    const upsertKnown = db.prepare(
-      `INSERT INTO knownWords (userId, word, language, state) VALUES (?, ?, ?, ?)
-       ON CONFLICT(userId, word, language) DO UPDATE SET state = excluded.state`,
-    );
-    const insertVocab = db.prepare(`
-      INSERT INTO vocab (id, text, type, sentence, translation, state, stateUpdatedAt, reviewCount, bookId, chapter, createdAt, pushedToAnki, ankiNoteId, language, userId)
-      VALUES (?, ?, 'word', ?, ?, ?, ?, 0, NULL, NULL, ?, 1, ?, ?, ?)
-    `);
-    const verdict = entitlements.reserveCount(userId, checks, () => {
-      for (const write of planned) {
-        if (write.kind === 'update') {
-          updateState.run(write.state, now, write.id, userId);
-        } else {
-          insertVocab.run(
-            write.id,
-            write.word,
-            write.sentence,
-            write.translation,
-            write.state,
-            now,
-            now,
-            write.noteId,
-            write.language,
-            userId,
-          );
-        }
-        upsertKnown.run(userId, write.word, write.language, write.state);
-      }
-    });
-    if (!verdict.allowed) return planLimitResponse(c, verdict);
-    updated += planned.length - creates.length;
-    created += creates.length;
+    const itemError = validateReviewItems(reviews);
+    if (itemError) return c.json({ error: itemError }, 400);
+    const outcome = reconcileReviewItems(userId, reviews as ReviewItem[], 'active');
+    if (!outcome.allowed) return planLimitResponse(c, outcome.verdict);
+    updated = outcome.updated;
+    created = outcome.created;
+    unchanged = outcome.unchanged;
   }
 
   let syncedDays = 0;
@@ -989,6 +1055,23 @@ app.post('/reviews', async (c) => {
       unsynced,
     }),
   );
+});
+
+// POST /api/anki/sync-states — the browser's AnkiConnect sync. The client reads
+// cards with findCards/cardsInfo only; nothing here writes to Anki.
+app.post('/sync-states', async (c) => {
+  const userId = getCurrentUserId(c);
+  const reviews = ((await c.req.json().catch(() => null)) as { reviews?: unknown } | null)?.reviews;
+  if (!Array.isArray(reviews)) return c.json({ error: 'Provide a reviews array' }, 400);
+  if (reviews.length > MAX_REVIEW_ITEMS) {
+    return c.json({ error: `Too many reviews (max ${MAX_REVIEW_ITEMS})` }, 400);
+  }
+  const itemError = validateReviewItems(reviews);
+  if (itemError) return c.json({ error: itemError }, 400);
+  const outcome = reconcileReviewItems(userId, reviews as ReviewItem[], 'skip');
+  if (!outcome.allowed) return planLimitResponse(c, outcome.verdict);
+  const { updated, created, unchanged, skipped } = outcome;
+  return c.json({ updated, created, unchanged, skipped });
 });
 
 // ---------------------------------------------------------------------------
@@ -1016,11 +1099,15 @@ function isHttpUrl(value: string): boolean {
 // The setting is user-editable, so require an http(s) URL before fetch()ing it
 // (rejects file:// and other schemes); localhost stays valid — AnkiConnect is a
 // local service, so we don't block private addresses here.
+// The 'server' transport means the browser reaches Anki through this API, so the env URL applies.
 function getAnkiConnectUrl(userId: string): string {
   try {
-    const row = db
-      .prepare('SELECT value FROM settings WHERE userId = ? AND key = ?')
-      .get(userId, 'ankiConnectUrl') as { value: string } | undefined;
+    const setting = db.prepare('SELECT value FROM settings WHERE userId = ? AND key = ?');
+    const transport = setting.get(userId, 'ankiTransport') as { value: string } | undefined;
+    if (transport?.value === '"server"') {
+      return process.env.ANKI_CONNECT_URL || DEFAULT_ANKI_CONNECT_URL;
+    }
+    const row = setting.get(userId, 'ankiConnectUrl') as { value: string } | undefined;
     const raw = row?.value?.replace(/^"|"$/g, '').trim();
     if (raw && isHttpUrl(raw)) return raw;
   } catch {

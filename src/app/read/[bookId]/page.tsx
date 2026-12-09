@@ -1064,6 +1064,7 @@ export default function ReadPage({ params }: { params: Promise<{ bookId: string 
         translation,
         wordMeaning,
         source ? buildSourceLinkHtml(source) : undefined,
+        lessonPack.code,
       );
     }
     await markVocabPushedToAnki(entry.id, noteId);

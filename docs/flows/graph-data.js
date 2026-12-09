@@ -398,13 +398,13 @@
     domain: "anki",
     md: "anki.md#push-to-anki",
     summary: "AnkiConnect addNote from the browser, or POST /api/anki/queue for the add-on.",
-    steps: ["fn:useAnkiTransport", "fn:addWordCard", "fn:addFormattedNote", "fn:addLineToAnki", "route:lessons-clip", "fn:queueForAnki", "route:anki-queue", "table:anki_pending"],
+    steps: ["fn:useAnkiTransport", "fn:addWordCard", "fn:addFormattedNote", "fn:addLineToAnki", "route:lessons-clip", "route:anki-proxy", "fn:queueForAnki", "route:anki-queue", "table:anki_pending"],
   });
   N("flow:anki-sync", "flow", "Sync Anki reviews", {
     domain: "anki",
     md: "anki.md#sync-anki-reviews",
     summary: "Upgrade-only map from Anki card type to word state. Heatmap day counts are a second writer.",
-    steps: ["fn:syncWordStates", "route:anki-reviews", "table:vocab", "table:knownWords"],
+    steps: ["fn:collectAnkiReviews", "route:anki-sync-states", "route:anki-reviews", "table:vocab", "table:knownWords"],
   });
   N("flow:language-setup", "flow", "Language setup", {
     domain: "onboarding",
@@ -754,7 +754,8 @@
   N("fn:renderNoteFields", "fn", "renderNoteFields", { path: "src/lib/anki-formats.ts" });
   N("fn:synthesizeSpeech", "fn", "synthesizeSpeech", { path: "src/lib/tts.ts" });
   N("fn:useAnkiTransport", "fn", "useAnkiTransport", { path: "src/lib/anki-transport.ts" });
-  N("fn:syncWordStates", "fn", "syncWordStates", { path: "src/lib/anki.ts" });
+  N("fn:useAnkiTransportSetting", "fn", "useAnkiTransportSetting", { path: "src/lib/anki-transport.ts" });
+  N("fn:collectAnkiReviews", "fn", "collectAnkiReviews", { path: "src/lib/anki.ts" });
   N("fn:seedStarterContent", "fn", "seedStarterContent", { path: "src/lib/data-layer.ts" });
   N("fn:startOnboarding", "fn", "startOnboarding", { path: "src/lib/onboarding.ts" });
   N("fn:incrementDailyStat", "fn", "incrementDailyStat", { path: "src/lib/data-layer.ts" });
@@ -853,9 +854,11 @@
   N("route:stt-stream", "route", "GET /api/stt/stream (WebSocket)", { path: "api/src/routes/stt.ts" });
   N("route:stt-status", "route", "GET /api/stt/status", { path: "api/src/routes/stt.ts" });
   N("route:anki-queue", "route", "POST /api/anki/queue", { path: "api/src/routes/anki.ts" });
+  N("route:anki-proxy", "route", "POST /api/anki", { path: "api/src/routes/anki.ts" });
   N("route:anki-pending", "route", "GET /api/anki/pending", { path: "api/src/routes/anki.ts" });
   N("route:anki-ack", "route", "POST /api/anki/ack", { path: "api/src/routes/anki.ts" });
   N("route:anki-reviews", "route", "POST /api/anki/reviews", { path: "api/src/routes/anki.ts" });
+  N("route:anki-sync-states", "route", "POST /api/anki/sync-states", { path: "api/src/routes/anki.ts" });
   N("route:starter-seed", "route", "POST /api/starter/seed", { path: "api/src/routes/starter.ts" });
   N("route:onboarding-start", "route", "POST /api/onboarding/start", { path: "api/src/routes/onboarding.ts" });
   N("route:stats-today", "route", "PUT /api/stats/today", { path: "api/src/routes/stats.ts" });
@@ -1424,6 +1427,10 @@
   edge("fn:useAnkiTransport", "file:anki-transport", "in");
   edge("flow:anki-push", "fn:addWordCard", "calls");
   edge("fn:addWordCard", "file:anki-client", "in");
+  edge("fn:addWordCard", "route:anki-proxy", "http");
+  edge("route:anki-proxy", "file:route-anki", "in");
+  edge("fn:useAnkiTransport", "fn:useAnkiTransportSetting", "calls");
+  edge("fn:useAnkiTransportSetting", "file:anki-transport", "in");
   edge("flow:anki-push", "fn:addFormattedNote", "calls");
   edge("flow:anki-push", "fn:addLineToAnki", "calls");
   edge("flow:anki-push", "fn:addPracticeWordToAnki", "calls");
@@ -1457,8 +1464,12 @@
   edge("file:read-page", "fn:addWordCard", "calls");
   edge("file:read-page", "fn:addFormattedNote", "calls");
   edge("file:read-page", "fn:queueForAnki", "calls");
-  edge("flow:anki-sync", "fn:syncWordStates", "starts");
-  edge("fn:syncWordStates", "file:anki-client", "in");
+  edge("flow:anki-sync", "fn:collectAnkiReviews", "starts");
+  edge("fn:collectAnkiReviews", "file:anki-client", "in");
+  edge("fn:collectAnkiReviews", "route:anki-sync-states", "http");
+  edge("route:anki-sync-states", "file:route-anki", "in");
+  edge("route:anki-sync-states", "table:vocab", "writes");
+  edge("route:anki-sync-states", "table:knownWords", "writes");
   edge("flow:anki-sync", "route:anki-reviews", "http");
   edge("route:anki-reviews", "table:vocab", "writes");
   edge("route:anki-reviews", "table:knownWords", "writes");

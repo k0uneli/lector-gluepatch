@@ -1,13 +1,12 @@
-// AnkiConnect API client — direct browser-to-local connection.
-// AnkiConnect must be running on localhost:8765 by default.
-// In Anki: Tools > Add-ons > AnkiConnect > Config, ensure webCorsOriginList
-// includes "*" or your app origin.
+// AnkiConnect API client. By default the browser calls AnkiConnect directly at
+// the `ankiConnectUrl` setting (localhost:8765), so in Anki: Tools > Add-ons >
+// AnkiConnect > Config, webCorsOriginList must include "*" or your app origin.
 //
-// The URL is overridable via the `ankiConnectUrl` setting so a user with a
-// remote Anki install (e.g. over Tailscale) can point at http://100.x.x.x:8765.
+// With `ankiTransport` set to 'server', every call goes through the API's
+// POST /api/anki, which reaches the Anki at its ANKI_CONNECT_URL env.
 
 import { splitTrailingPunctuation } from './words';
-import { foldWord, wrapWholeWord, type LanguageConfig } from './languages';
+import { wrapWholeWord, type LanguageConfig } from './languages';
 import { getActivePack } from './data-layer';
 import type { WordState } from '@/types';
 import { apiFetch } from './api-base';
@@ -25,33 +24,43 @@ import { synthesizeSpeech } from './tts';
 
 const DEFAULT_ANKI_CONNECT_URL = 'http://localhost:8765';
 
-let _cachedUrl: string | null = null;
-let _inflight: Promise<string> | null = null;
+/** 'server' sends each call through the API's POST /api/anki, which reaches ANKI_CONNECT_URL. */
+type AnkiTarget = { kind: 'server' } | { kind: 'direct'; url: string };
+
+let _cachedTarget: AnkiTarget | null = null;
+let _inflight: Promise<AnkiTarget> | null = null;
+
+async function readSetting(key: string): Promise<unknown> {
+  try {
+    const res = await apiFetch(`/api/settings/${key}`);
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Resolve the AnkiConnect URL, reading from /api/settings on first call and
- * caching the result. Call `refreshAnkiUrl()` after the user updates the
- * setting so the next request uses the new value.
+ * Resolve where AnkiConnect requests go, reading /api/settings on first call
+ * and caching the result. Call `refreshAnkiUrl()` after the user changes the
+ * transport or the URL so the next request re-reads them.
  */
-async function getAnkiUrl(): Promise<string> {
-  if (_cachedUrl) return _cachedUrl;
+async function getAnkiTarget(): Promise<AnkiTarget> {
+  if (_cachedTarget) return _cachedTarget;
   if (_inflight) return _inflight;
 
   _inflight = (async () => {
-    try {
-      const res = await apiFetch('/api/settings/ankiConnectUrl');
-      if (res.ok) {
-        const value = (await res.json()) as string | null | undefined;
-        if (typeof value === 'string' && value.trim()) {
-          _cachedUrl = value.trim();
-          return _cachedUrl;
-        }
-      }
-    } catch {
-      // Fall through to default
-    }
-    _cachedUrl = DEFAULT_ANKI_CONNECT_URL;
-    return _cachedUrl;
+    const [transport, url] = await Promise.all([
+      readSetting('ankiTransport'),
+      readSetting('ankiConnectUrl'),
+    ]);
+    _cachedTarget =
+      transport === 'server'
+        ? { kind: 'server' }
+        : {
+            kind: 'direct',
+            url: typeof url === 'string' && url.trim() ? url.trim() : DEFAULT_ANKI_CONNECT_URL,
+          };
+    return _cachedTarget;
   })();
 
   try {
@@ -61,9 +70,9 @@ async function getAnkiUrl(): Promise<string> {
   }
 }
 
-/** Invalidate the cached URL so the next AnkiConnect call re-reads the setting. */
+/** Invalidate the cached target so the next AnkiConnect call re-reads the settings. */
 export function refreshAnkiUrl(): void {
-  _cachedUrl = null;
+  _cachedTarget = null;
   _inflight = null;
 }
 
@@ -82,17 +91,6 @@ interface CardInfo {
   deckName: string;
   modelName: string;
 }
-
-// Rank used for upgrade-only sync (ignored shares known's rank so it is never overridden).
-const STATE_RANK: Record<WordState, number> = {
-  new: 0,
-  level1: 1,
-  level2: 2,
-  level3: 3,
-  level4: 4,
-  known: 5,
-  ignored: 5,
-};
 
 /**
  * Map a raw Anki card (type + interval) to a lector vocab state, or `null` when
@@ -113,80 +111,25 @@ export function ankiCardToState(type: number, interval: number): WordState | nul
   return interval >= 21 ? 'known' : 'level4';
 }
 
-/**
- * Given existing vocab entries and the Anki state map, find Anki words that
- * have no matching entry in lector yet. Returns them ready to be created.
- *
- * Pure function — no side effects, easily unit-testable.
- */
-export function findNewAnkiWords(
-  existingEntries: ReadonlyArray<{ text: string }>,
-  ankiStates: ReadonlyMap<
-    string,
-    { type: number; interval: number; sentence: string; translation: string }
-  >,
-): Array<{ text: string; state: WordState; sentence: string; translation: string }> {
-  const existingWords = new Set(existingEntries.map((e) => e.text.toLowerCase()));
-  const newWords: Array<{ text: string; state: WordState; sentence: string; translation: string }> =
-    [];
-  for (const [word, data] of ankiStates) {
-    if (existingWords.has(word)) continue;
-    const state = ankiCardToState(data.type, data.interval);
-    if (!state) continue; // New card → don't import an unstudied word
-    newWords.push({
-      text: word,
-      state,
-      sentence: data.sentence,
-      translation: data.translation,
-    });
-  }
-  return newWords;
-}
-
-/**
- * Given existing vocab entries and the Anki state map, compute which entries
- * should be upgraded. Only returns entries that would move to a higher state;
- * never demotes, and always skips `ignored` entries.
- *
- * Pure function — no side effects, easily unit-testable.
- */
-export function reconcileAnkiStates(
-  entries: ReadonlyArray<{ id: string; text: string; state: WordState }>,
-  ankiStates: ReadonlyMap<string, { type: number; interval: number }>,
-): Array<{ id: string; newState: WordState }> {
-  const updates: Array<{ id: string; newState: WordState }> = [];
-  for (const entry of entries) {
-    if (entry.state === 'ignored') continue;
-    const ankiData = ankiStates.get(entry.text.toLowerCase());
-    if (!ankiData) continue;
-    const newState = ankiCardToState(ankiData.type, ankiData.interval);
-    if (!newState) continue; // New card → no learning signal, leave entry as-is
-    if (STATE_RANK[newState] > STATE_RANK[entry.state]) {
-      updates.push({ id: entry.id, newState });
-    }
-  }
-  return updates;
-}
-
-/**
- * Make a request directly to AnkiConnect on localhost
- */
-async function ankiRequest<T>(action: string, params?: Record<string, unknown>): Promise<T> {
-  const url = await getAnkiUrl();
-  const response = await fetch(url, {
+async function postAnkiConnect(action: string, params?: Record<string, unknown>) {
+  const target = await getAnkiTarget();
+  const init = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, version: 6, params }),
-  });
+  };
+  return target.kind === 'server' ? apiFetch('/api/anki', init) : fetch(target.url, init);
+}
 
-  if (!response.ok) {
-    throw new Error(`AnkiConnect error: ${response.status}`);
-  }
+async function ankiRequest<T>(action: string, params?: Record<string, unknown>): Promise<T> {
+  const response = await postAnkiConnect(action, params);
+  const data = (await response.json().catch(() => null)) as AnkiConnectResponse<T> | null;
 
-  const data = (await response.json()) as AnkiConnectResponse<T>;
-
-  if (data.error) {
+  if (data?.error) {
     throw new Error(`AnkiConnect error: ${data.error}`);
+  }
+  if (!response.ok || !data) {
+    throw new Error(`AnkiConnect error: ${response.status}`);
   }
 
   return data.result;
@@ -197,12 +140,7 @@ async function ankiRequest<T>(action: string, params?: Record<string, unknown>):
  */
 export async function isAnkiConnected(): Promise<boolean> {
   try {
-    const url = await getAnkiUrl();
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'version', version: 6 }),
-    });
+    const response = await postAnkiConnect('version');
     const data = await response.json();
     return data.result != null && data.error == null;
   } catch {
@@ -283,7 +221,7 @@ export async function addBasicCard(
       options: {
         allowDuplicate: true, // Allow duplicates - same word from different sentences is fine
       },
-      tags: ['lector', 'vocabulary'],
+      tags: ['lector', ankiLanguageTag((pack ?? getActivePack()).code), 'vocabulary'],
     },
   });
 
@@ -300,7 +238,7 @@ export async function addBasicCard(
 
 /**
  * Add a pure word flashcard to Anki (issue #197).
- * Front: the word only (bold, so syncWordStates can round-trip it).
+ * Front: the word only (bold, so collectAnkiReviews can round-trip it).
  * Back: translation + word = meaning line.
  */
 export async function addWordCard(
@@ -309,6 +247,7 @@ export async function addWordCard(
   translation: string,
   wordMeaning: string,
   sourceHtml?: string,
+  language?: string,
 ): Promise<number> {
   await ensureDeckExists(deckName);
   const [cleanTarget] = splitTrailingPunctuation(targetWord);
@@ -329,7 +268,7 @@ export async function addWordCard(
         Back: `${translation}<br><br>${bdi(`<b>${cleanTarget}</b>`)} = ${wordMeaning}${sourceLine}`,
       },
       options: { allowDuplicate: true },
-      tags: ['lector', 'vocabulary'],
+      tags: ['lector', ankiLanguageTag(language ?? getActivePack().code), 'vocabulary'],
     },
   });
 
@@ -406,7 +345,7 @@ export async function addClozeCard(
       options: {
         allowDuplicate: true, // Allow duplicates - user may want the same word from different sentences
       },
-      tags: ['lector', 'vocabulary', 'cloze'],
+      tags: ['lector', ankiLanguageTag((pack ?? getActivePack()).code), 'vocabulary', 'cloze'],
     },
   });
 
@@ -436,7 +375,7 @@ function hashText(text: string): string {
  * and the note was added without it.
  */
 /**
- * Tag for cards with no target word. Not `lector`, so syncWordStates never
+ * Tag for cards with no target word. Not `lector`, so collectAnkiReviews never
  * reads the sentence as a vocab word.
  */
 export const SENTENCE_CARD_TAG = 'lector-sentence';
@@ -479,7 +418,7 @@ export async function addFormattedNote(
     sentenceClip?: AnkiAudioClip;
     language: string;
     pack?: LanguageConfig;
-    /** Replaces the `lector` tags. A card without `lector` stays out of syncWordStates. */
+    /** Replaces the `lector` tags. A card without `lector` stays out of collectAnkiReviews. */
     tags?: string[];
   },
 ): Promise<{ noteId: number; audioFailed: boolean }> {
@@ -506,7 +445,12 @@ export async function addFormattedNote(
       modelName: format.modelName,
       fields,
       options: { allowDuplicate: true },
-      tags: options.tags ?? ['lector', 'vocabulary', ...(isClozeFormat(format) ? ['cloze'] : [])],
+      tags: options.tags ?? [
+        'lector',
+        ankiLanguageTag(options.language),
+        'vocabulary',
+        ...(isClozeFormat(format) ? ['cloze'] : []),
+      ],
     },
   }).catch((error: unknown) => {
     if (error instanceof Error && /note because it is empty/i.test(error.message)) {
@@ -569,7 +513,7 @@ export async function addSentenceCard(
  * and its default `dir="auto"` reads the direction off the run's own first
  * strong character. Left-to-right packs are unaffected.
  *
- * WRAP THE EMPHASIS, never the text inside it. `syncWordStates` reads the word
+ * WRAP THE EMPHASIS, never the text inside it. `collectAnkiReviews` reads the word
  * back out of a card with `/<b>([^<]+)<\/b>/`, and that class stops at the
  * first `<`. So `<b><bdi>word</bdi></b>` makes the probe return null and a
  * lector card stops reporting its review state. `<bdi><b>word</b></bdi>` keeps
@@ -650,67 +594,65 @@ export function customFieldNamesByModel(formats: AnkiNoteFormats): Map<string, C
   return byModel;
 }
 
-/**
- * Query AnkiConnect for all lector-created cards (tagged `lector` or
- * `afrikaans-reader`) and return a map of
- * word → { type, interval, sentence, translation, deckName }.
- * When a word has multiple cards the one that maps to the highest lector
- * state is kept.
- *
- * The sync is scoped to lector's own tags on purpose — every card lector
- * exports is tagged, so this catches all of them. It deliberately does NOT
- * scan whole decks: that sweeps in the user's hand-made cards (custom note
- * types, English-fronted Basic cards) that lector can't reliably read a word
- * from, producing junk imports.
- */
-export async function syncWordStates(): Promise<
-  Map<
-    string,
-    { interval: number; type: number; sentence: string; translation: string; deckName: string }
-  >
-> {
-  const query = '(tag:lector OR tag:afrikaans-reader)';
-  console.log(`Anki sync query: ${query}`);
-  const cardIds = await ankiRequest<number[]>('findCards', { query });
-  console.log(`Found ${cardIds.length} cards in Anki`);
+/** One Anki card's review state, for POST /api/anki/sync-states. */
+export interface AnkiReviewItem {
+  noteId: number;
+  word: string;
+  /** From the card's `lector-<code>` tag; absent on cards added before the tag. */
+  lang?: string;
+  type: number;
+  interval: number;
+  sentence: string;
+  translation: string;
+}
 
-  if (cardIds.length === 0) {
-    return new Map();
+/** The per-language tag on cards Lector adds, which the sync reads back. */
+export function ankiLanguageTag(language: string): string {
+  return `lector-${language}`;
+}
+
+async function enabledLanguageCodes(): Promise<string[]> {
+  const value = await readSetting('enabledLanguages');
+  const codes = Array.isArray(value) ? value.filter((c): c is string => typeof c === 'string') : [];
+  return codes.length > 0 ? codes : [getActivePack().code];
+}
+
+/**
+ * Read the review state of every card Lector added (tag `lector` or
+ * `afrikaans-reader`). Calls only findCards and cardsInfo: the sync never
+ * writes to Anki. New cards are left out; they carry no learning signal.
+ */
+export async function collectAnkiReviews(): Promise<AnkiReviewItem[]> {
+  const cardIds = await ankiRequest<number[]>('findCards', {
+    query: '(tag:lector OR tag:afrikaans-reader)',
+  });
+  if (cardIds.length === 0) return [];
+
+  const languageByCard = new Map<number, string>();
+  for (const code of await enabledLanguageCodes()) {
+    const tagged = await ankiRequest<number[]>('findCards', {
+      query: `tag:${ankiLanguageTag(code)}`,
+    });
+    for (const id of tagged) languageByCard.set(id, code);
   }
 
-  // Get card info
-  const cardsInfo = await ankiRequest<CardInfo[]>('cardsInfo', {
-    cards: cardIds,
-  });
+  const cardsInfo = await ankiRequest<CardInfo[]>('cardsInfo', { cards: cardIds });
   const customFields = customFieldNamesByModel(await loadAnkiNoteFormats());
-
-  // Build a map of word -> { type, interval, sentence, translation, deckName }
-  const wordStates = new Map<
-    string,
-    { interval: number; type: number; sentence: string; translation: string; deckName: string }
-  >();
+  const items: AnkiReviewItem[] = [];
 
   const recordCard = (rawWord: string, card: CardInfo, sentence: string, translation: string) => {
-    // Anki card text is an external ingress (#289): fold like every other
-    // vocab key so decomposed input still matches lector entries.
-    const word = foldWord(rawWord.trim(), getActivePack());
-    const cardState = ankiCardToState(card.type, card.interval);
-    // Skip New cards — they carry no learning signal and must not occupy a
-    // word slot, so a word whose only cards are New stays out of the sync.
-    if (!cardState) return;
-    // Keep the card that maps to the highest lector state (dedup by rank).
-    const existing = wordStates.get(word);
-    const existingState = existing ? ankiCardToState(existing.type, existing.interval) : null;
-    const existingRank = existingState ? STATE_RANK[existingState] : -1;
-    if (STATE_RANK[cardState] > existingRank) {
-      wordStates.set(word, {
-        interval: card.interval,
-        type: card.type,
-        sentence,
-        translation,
-        deckName: card.deckName,
-      });
-    }
+    const word = rawWord.trim();
+    if (!word || !ankiCardToState(card.type, card.interval)) return;
+    const lang = languageByCard.get(card.cardId);
+    items.push({
+      noteId: card.note,
+      word,
+      ...(lang ? { lang } : {}),
+      type: card.type,
+      interval: card.interval,
+      sentence,
+      translation,
+    });
   };
 
   for (const card of cardsInfo) {
@@ -771,11 +713,40 @@ export async function syncWordStates(): Promise<
     }
   }
 
-  console.log(
-    `Extracted ${wordStates.size} unique words from Anki cards:`,
-    Array.from(wordStates.keys()).slice(0, 10).join(', ') + (wordStates.size > 10 ? '...' : ''),
-  );
-  return wordStates;
+  return items;
+}
+
+/** Result of POST /api/anki/sync-states, summed over chunks. */
+export interface AnkiSyncResult {
+  updated: number;
+  created: number;
+  unchanged: number;
+  skipped: number;
+}
+
+/** The server rejects more review items per call (routes/anki.ts MAX_REVIEW_ITEMS). */
+const SYNC_BATCH_LIMIT = 10_000;
+
+/** Upgrade Lector word levels from the collected review states. Nothing goes to Anki. */
+export async function syncAnkiStates(items: AnkiReviewItem[]): Promise<AnkiSyncResult> {
+  const total: AnkiSyncResult = { updated: 0, created: 0, unchanged: 0, skipped: 0 };
+  for (let i = 0; i < items.length; i += SYNC_BATCH_LIMIT) {
+    const res = await apiFetch('/api/anki/sync-states', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reviews: items.slice(i, i + SYNC_BATCH_LIMIT) }),
+    });
+    const body = (await res.json().catch(() => null)) as
+      | (Partial<AnkiSyncResult> & {
+          error?: string;
+        })
+      | null;
+    if (!res.ok || !body) throw new Error(body?.error ?? `Anki sync failed: ${res.status}`);
+    for (const key of ['updated', 'created', 'unchanged', 'skipped'] as const) {
+      total[key] += body[key] ?? 0;
+    }
+  }
+  return total;
 }
 
 /** mm:ss / h:mm:ss label for a millisecond offset (#334). Mirrors

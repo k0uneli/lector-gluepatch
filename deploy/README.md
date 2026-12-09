@@ -30,6 +30,7 @@ Compose injects environment variables at runtime. The image contains no secrets.
 | `WEB_PORT` | No | Host port for the UI (default: `3400`) |
 | `API_URL` | **Remote** | Browser-facing API origin, for example `http://<host>:3457`. The API is published on host port 3457. The web app calls Hono directly, so the browser must reach it. Default `http://localhost:3457` is correct only on the host. |
 | `DATA_PATH` | No | Persistent data directory (default: `./data`) |
+| `ANKI_CONNECT_URL` | No | AnkiConnect address that the API uses for the AnkiConnect (server) transport and for review sync (default: `http://localhost:8765`, which is the container itself) |
 
 Root `docker-compose.yml` is the local path. This `deploy/docker-compose.yml` is the server path. Both pull `registry.lector.dev/lector`, which counts pulls so we have a rough idea how many installs exist. No IP address is stored — see the [privacy policy](https://lector.dev/privacy/).
 

@@ -97,9 +97,8 @@ export const KNOWN_SETTING_KEYS = new Set([
   'anthropicAuthMode',
   // Anki
   'ankiConnectUrl',
-  // Anki transport (#241): 'ankiconnect' (browser→localhost, the selfhost
-  // default) or 'addon' (server-side queue + Lector Sync addon — forced in
-  // cloud, opt-in for self-hosters whose Lector is HTTPS/remote).
+  // Anki transport (#241): 'ankiconnect' (browser→AnkiConnect, the selfhost default),
+  // 'server' (browser→POST /api/anki→ANKI_CONNECT_URL) or 'addon' (queue + Lector Sync addon).
   'ankiTransport',
   // Per-language note type + field mapping for AnkiConnect exports.
   'ankiNoteFormats',
@@ -134,7 +133,7 @@ export const KNOWN_SETTING_KEYS = new Set([
  * write is acceptable. An empty string is allowed for URL keys — it means
  * "unset the endpoint" (the settings UI writes '' to clear a field).
  */
-const ANKI_TRANSPORTS = new Set(['ankiconnect', 'addon']);
+const ANKI_TRANSPORTS = new Set(['ankiconnect', 'server', 'addon']);
 const ANKI_CARD_KINDS = new Set(['word', 'sentence']);
 // Mirrors AnkiFieldSource in src/lib/anki-formats.ts.
 const ANKI_FIELD_SOURCES = new Set([
@@ -229,7 +228,7 @@ export function validateSettingWrite(key: string, value: unknown): string | null
   }
   if (key === 'ankiTransport' && value !== '' && value !== null) {
     if (typeof value !== 'string' || !ANKI_TRANSPORTS.has(value)) {
-      return "ankiTransport must be 'ankiconnect' or 'addon'";
+      return "ankiTransport must be 'ankiconnect', 'server' or 'addon'";
     }
   }
   if (key === 'ankiNoteFormats' && value !== null) {

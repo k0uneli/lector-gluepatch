@@ -11,6 +11,9 @@ import { apiUrl } from './api';
  *   - A New card (type 0) upgrades to "Level 1"
  *   - The success toast shows the match/upgrade counts
  *   - Ignored entries are never touched
+ *   - A card tagged lector-el imports into Greek, not the active language,
+ *     and an untagged word that Lector does not have is skipped
+ *   - The sync only reads from Anki (findCards + cardsInfo)
  *
  * AnkiConnect is mocked; no real Anki instance required.
  */
@@ -20,13 +23,11 @@ interface AnkiCardStub {
   type: number;
   interval: number;
   word: string;
+  /** Answers the `tag:lector-<lang>` query for this card. */
+  lang?: string;
 }
 
-async function seedVocabEntry(
-  page: Page,
-  text: string,
-  state: string,
-): Promise<string> {
+async function seedVocabEntry(page: Page, text: string, state: string): Promise<string> {
   const id = `e2e-sync-${text}-${Date.now().toString(36)}`;
   const res = await page.request.post(apiUrl('/api/vocab'), {
     data: {
@@ -74,8 +75,9 @@ function makeCardsInfoResult(stubs: AnkiCardStub[]) {
   }));
 }
 
-async function mockAnkiConnect(page: Page, cardStubs: AnkiCardStub[]) {
+async function mockAnkiConnect(page: Page, cardStubs: AnkiCardStub[]): Promise<string[]> {
   const cardIds = cardStubs.map((s) => s.cardId);
+  const actions: string[] = [];
 
   await page.route('**://localhost:8765/**', async (route: Route) => {
     const req = route.request();
@@ -83,26 +85,56 @@ async function mockAnkiConnect(page: Page, cardStubs: AnkiCardStub[]) {
       await route.fulfill({ status: 200, headers: corsHeaders() });
       return;
     }
-    const body = JSON.parse(req.postData() || '{}') as { action: string };
+    const body = JSON.parse(req.postData() || '{}') as {
+      action: string;
+      params?: { query?: string };
+    };
+    actions.push(body.action);
     const headers = corsHeaders();
+    const tagged = body.params?.query?.match(/^tag:lector-(\w+)$/);
 
     switch (body.action) {
       case 'version':
-        await route.fulfill({ status: 200, headers, body: JSON.stringify({ result: 6, error: null }) });
+        await route.fulfill({
+          status: 200,
+          headers,
+          body: JSON.stringify({ result: 6, error: null }),
+        });
         break;
       case 'deckNames':
-        await route.fulfill({ status: 200, headers, body: JSON.stringify({ result: ['Afrikaans', 'Afrikaans::Cloze'], error: null }) });
+        await route.fulfill({
+          status: 200,
+          headers,
+          body: JSON.stringify({ result: ['Afrikaans', 'Afrikaans::Cloze'], error: null }),
+        });
         break;
-      case 'findCards':
-        await route.fulfill({ status: 200, headers, body: JSON.stringify({ result: cardIds, error: null }) });
+      case 'findCards': {
+        const result = tagged
+          ? cardStubs.filter((s) => s.lang === tagged[1]).map((s) => s.cardId)
+          : cardIds;
+        await route.fulfill({
+          status: 200,
+          headers,
+          body: JSON.stringify({ result, error: null }),
+        });
         break;
+      }
       case 'cardsInfo':
-        await route.fulfill({ status: 200, headers, body: JSON.stringify({ result: makeCardsInfoResult(cardStubs), error: null }) });
+        await route.fulfill({
+          status: 200,
+          headers,
+          body: JSON.stringify({ result: makeCardsInfoResult(cardStubs), error: null }),
+        });
         break;
       default:
-        await route.fulfill({ status: 200, headers, body: JSON.stringify({ result: null, error: null }) });
+        await route.fulfill({
+          status: 200,
+          headers,
+          body: JSON.stringify({ result: null, error: null }),
+        });
     }
   });
+  return actions;
 }
 
 function corsHeaders() {
@@ -206,5 +238,52 @@ test.describe('Vocab → Sync with Anki back-sync', () => {
     // upgraded 0 — the ignored entry must be left exactly as it was.
     await expect(page.getByText(/upgraded 0/i)).toBeVisible({ timeout: 8000 });
     expect(await getVocabState(page, id)).toBe('ignored');
+  });
+  test('a Greek-tagged card imports into Greek, and the sync only reads from Anki', async ({
+    page,
+  }) => {
+    const enabledBefore = await (
+      await page.request.get(apiUrl('/api/settings/enabledLanguages'))
+    ).json();
+    await page.request.put(apiUrl('/api/settings/enabledLanguages'), {
+      data: { value: ['af', 'el'] },
+    });
+    const suffix = Date.now().toString(36);
+    const greek = `θάλασσα${suffix}`;
+    const unknown = `onbekend${suffix}`;
+    try {
+      const actions = await mockAnkiConnect(page, [
+        { cardId: 555, type: 2, interval: 30, word: greek, lang: 'el' },
+        { cardId: 556, type: 2, interval: 30, word: unknown },
+      ]);
+
+      await page.goto('/vocab');
+      await expect(page.getByText('Anki Connected')).toBeVisible({ timeout: 10000 });
+      await expect(page.getByText('Total Words')).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: /Sync with Anki/ }).click();
+
+      await expect(page.getByText(/imported 1 from Anki, skipped 1/i)).toBeVisible({
+        timeout: 8000,
+      });
+      const inLanguage = async (language: string) =>
+        (
+          (await (
+            await page.request.get(apiUrl(`/api/vocab?language=${language}`))
+          ).json()) as Array<{
+            id: string;
+            text: string;
+          }>
+        ).filter((entry) => entry.text === greek || entry.text === unknown);
+      const greekRows = await inLanguage('el');
+      expect(greekRows.map((entry) => entry.text)).toEqual([greek]);
+      ids.push(...greekRows.map((entry) => entry.id));
+      expect(await inLanguage('af')).toEqual([]);
+
+      expect(new Set(actions)).toEqual(new Set(['version', 'deckNames', 'findCards', 'cardsInfo']));
+    } finally {
+      await page.request.put(apiUrl('/api/settings/enabledLanguages'), {
+        data: { value: enabledBefore },
+      });
+    }
   });
 });

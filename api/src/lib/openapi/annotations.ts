@@ -2540,6 +2540,54 @@ const ankiOps: Record<string, OperationDoc> = {
     tag: 'Anki',
     responses: { '200': { description: 'What the sync changed.', schema: { type: 'object' } } },
   },
+  'POST /api/anki/sync-states': {
+    summary: 'Raise word levels from Anki review states',
+    description:
+      'Takes the review state of cards that Lector added to Anki, as the browser reads them through AnkiConnect. A card matches its word by note ID, then by word in its language. A level only goes up. A studied word that Lector does not have is added. A card without a language whose word is in no language or in more than one is skipped. Nothing is written to Anki.',
+    tag: 'Anki',
+    requestBody: {
+      required: true,
+      schema: {
+        type: 'object',
+        properties: {
+          reviews: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                noteId: { type: 'integer', description: 'The Anki note ID.' },
+                word: { type: 'string' },
+                lang: { type: 'string', description: 'A language code, from the card tag.' },
+                type: {
+                  type: 'integer',
+                  description: 'Anki card type: 0 new, 1 learning, 2 review, 3 relearning.',
+                },
+                interval: { type: 'integer', description: 'Days.' },
+                sentence: { type: 'string' },
+                translation: { type: 'string' },
+              },
+              required: ['type', 'interval'],
+            },
+          },
+        },
+        required: ['reviews'],
+      },
+    },
+    responses: {
+      '200': {
+        description: 'How many entries changed.',
+        schema: {
+          type: 'object',
+          properties: {
+            updated: { type: 'integer' },
+            created: { type: 'integer' },
+            unchanged: { type: 'integer' },
+            skipped: { type: 'integer' },
+          },
+        },
+      },
+    },
+  },
 };
 
 const SETTING_KEYS = [

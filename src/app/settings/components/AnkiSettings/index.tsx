@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button';
 import { getDeckNames, isAnkiConnected, refreshAnkiUrl } from '@/lib/anki';
-import { type AnkiTransport, useAnkiTransport } from '@/lib/anki-transport';
+import { type AnkiTransportSetting, useAnkiTransportSetting } from '@/lib/anki-transport';
 import { apiBase } from '@/lib/api-base';
 import { getSetting, setSetting } from '@/lib/data-layer';
 import { useLectorMode } from '@/lib/use-env';
@@ -9,9 +9,11 @@ import { SETTINGS_KEYS } from '../../constants';
 import AnkiCardFormats from '../AnkiCardFormats';
 
 /**
- * Two transports (#241), chosen by the user — not inferred from deployment:
+ * Three transports (#241), chosen by the user — not inferred from deployment:
  *
  *   - AnkiConnect: browser→localhost, the selfhost default (today's app).
+ *   - AnkiConnect through the server: browser→POST /api/anki→ANKI_CONNECT_URL,
+ *     so every device adds to the Anki next to the Lector server.
  *   - Lector Sync add-on: server-side queue, pulled from inside Anki. The
  *     only transport that works from a hosted page (Chrome's Local Network
  *     Access blocks public HTTPS → loopback), so cloud locks to it; a
@@ -72,10 +74,11 @@ function AnkiAddonBody() {
 
 export default function AnkiSettings() {
   const mode = useLectorMode();
-  const resolvedTransport = useAnkiTransport();
+  const resolvedTransport = useAnkiTransportSetting();
   // The saved choice loads async; a click wins immediately over it.
-  const [transportOverride, setTransportOverride] = useState<AnkiTransport | null>(null);
+  const [transportOverride, setTransportOverride] = useState<AnkiTransportSetting | null>(null);
   const transport = transportOverride ?? resolvedTransport;
+  const viaAnkiConnect = transport === 'ankiconnect' || transport === 'server';
 
   const [ankiClozeDeckName, setAnkiClozeDeckName] = useState('');
   const [ankiDeckName, setAnkiDeckName] = useState('');
@@ -86,24 +89,26 @@ export default function AnkiSettings() {
   const [ankiError, setAnkiError] = useState<string | null>(null);
   const [ankiConnectUrl, setAnkiConnectUrl] = useState('http://localhost:8765');
 
-  const chooseTransport = (next: AnkiTransport) => {
-    const previous = transport === 'addon' || transport === 'ankiconnect' ? transport : null;
+  const chooseTransport = (next: AnkiTransportSetting) => {
+    const previous = transport === 'unknown' ? null : transport;
     setTransportOverride(next);
-    void setSetting('ankiTransport', next).catch((error) => {
-      setTransportOverride(previous);
-      setAnkiError(error instanceof Error ? error.message : 'Failed to save Anki transport');
-    });
+    void setSetting('ankiTransport', next)
+      .then(refreshAnkiUrl)
+      .catch((error) => {
+        setTransportOverride(previous);
+        setAnkiError(error instanceof Error ? error.message : 'Failed to save Anki transport');
+      });
   };
 
   useEffect(() => {
-    if (transport !== 'ankiconnect') return;
+    if (!viaAnkiConnect) return;
     getSetting<string>('ankiConnectUrl').then((url) => {
       if (url) setAnkiConnectUrl(url);
     });
     setAnkiClozeDeckName(localStorage.getItem(SETTINGS_KEYS.ANKI_CLOZE_DECK_NAME) || '');
     setAnkiDeckName(localStorage.getItem(SETTINGS_KEYS.ANKI_DECK_NAME) || '');
     setDefaultCardType(localStorage.getItem(SETTINGS_KEYS.DEFAULT_CARD_TYPE) || '');
-  }, [transport]);
+  }, [viaAnkiConnect]);
 
   const checkAnkiConnection = useCallback(async () => {
     setAnkiLoading(true);
@@ -130,9 +135,9 @@ export default function AnkiSettings() {
     // choice is still resolving) the fetch is pointless — and from a hosted
     // page it's blocked by Local Network Access and mis-reads as "Anki isn't
     // running".
-    if (transport !== 'ankiconnect') return;
+    if (!viaAnkiConnect) return;
     checkAnkiConnection();
-  }, [transport, checkAnkiConnection]);
+  }, [transport, viaAnkiConnect, checkAnkiConnection]);
 
   // Cloud: the add-on is the only transport that can work — no picker.
   if (mode === 'cloud') {
@@ -156,7 +161,7 @@ export default function AnkiSettings() {
     >
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-foreground">Anki Integration</h2>
-        {transport === 'ankiconnect' && (
+        {viaAnkiConnect && (
           <div className="flex items-center gap-2">
             <span
               className={`inline-block h-2 w-2 rounded-full ${
@@ -176,16 +181,24 @@ export default function AnkiSettings() {
       <div>
         <label className="block text-sm font-medium text-foreground">Connection</label>
         <p className="mb-2 text-xs text-muted-foreground">
-          AnkiConnect reaches Anki on this computer from the browser. The add-on syncs from inside
-          Anki instead — use it when Lector is served over HTTPS or runs on another machine.
+          AnkiConnect (browser) reaches Anki on the device you read on. AnkiConnect (server) reaches
+          the Anki next to the Lector server, from any device, such as a phone. The add-on syncs
+          from inside Anki instead.
         </p>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <Button
             data-testid="anki-transport-ankiconnect"
             onClick={() => chooseTransport('ankiconnect')}
             variant={transport === 'ankiconnect' ? 'default' : 'secondary'}
           >
             AnkiConnect (browser)
+          </Button>
+          <Button
+            data-testid="anki-transport-server"
+            onClick={() => chooseTransport('server')}
+            variant={transport === 'server' ? 'default' : 'secondary'}
+          >
+            AnkiConnect (server)
           </Button>
           <Button
             data-testid="anki-transport-addon"
@@ -207,27 +220,36 @@ export default function AnkiSettings() {
             </div>
           )}
 
-          <div>
-            <label className="block text-sm font-medium text-foreground">AnkiConnect URL</label>
-            <p className="mb-2 text-xs text-muted-foreground">
-              Hint: Use Tailscale IP for remote Anki (e.g., http://100.x.x.x:8765)
+          {transport === 'server' ? (
+            <p data-testid="anki-server-note" className="text-xs text-muted-foreground">
+              The Lector server sends each card to the AnkiConnect at its{' '}
+              <code>ANKI_CONNECT_URL</code> setting. Deck names are saved on each device.
             </p>
-            <input
-              type="text"
-              value={ankiConnectUrl}
-              onChange={(e) => {
-                setAnkiConnectUrl(e.target.value);
-                void setSetting('ankiConnectUrl', e.target.value).catch((error) => {
-                  setAnkiError(error instanceof Error ? error.message : 'Failed to save Anki URL');
-                });
-                // Invalidate the anki.ts URL cache so the next request
-                // (e.g. the connection check below) uses the new value.
-                refreshAnkiUrl();
-              }}
-              placeholder="http://localhost:8765"
-              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
-            />
-          </div>
+          ) : (
+            <div>
+              <label className="block text-sm font-medium text-foreground">AnkiConnect URL</label>
+              <p className="mb-2 text-xs text-muted-foreground">
+                Hint: Use Tailscale IP for remote Anki (e.g., http://100.x.x.x:8765)
+              </p>
+              <input
+                type="text"
+                value={ankiConnectUrl}
+                onChange={(e) => {
+                  setAnkiConnectUrl(e.target.value);
+                  void setSetting('ankiConnectUrl', e.target.value).catch((error) => {
+                    setAnkiError(
+                      error instanceof Error ? error.message : 'Failed to save Anki URL',
+                    );
+                  });
+                  // Invalidate the anki.ts URL cache so the next request
+                  // (e.g. the connection check below) uses the new value.
+                  refreshAnkiUrl();
+                }}
+                placeholder="http://localhost:8765"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
+              />
+            </div>
+          )}
 
           <div>
             <label className="block text-sm font-medium text-foreground">Vocab Deck</label>

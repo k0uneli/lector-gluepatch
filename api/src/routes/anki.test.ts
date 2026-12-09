@@ -121,6 +121,60 @@ describe('POST /api/anki proxy allowlist (SECURITY-04)', () => {
   });
 });
 
+describe('POST /api/anki proxy for the server transport', () => {
+  test('passes the card-format and media actions through', async () => {
+    const realFetch = globalThis.fetch;
+    const calls: Array<{ action: string; params?: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      calls.push(JSON.parse(init?.body as string));
+      return Response.json({ result: 'ok', error: null });
+    }) as unknown as typeof fetch;
+    try {
+      for (const body of [
+        { action: 'modelNames' },
+        { action: 'modelFieldNames', params: { modelName: 'Mining' } },
+        { action: 'storeMediaFile', params: { filename: 'a.mp3', data: 'AAAA' } },
+      ]) {
+        expect((await post('/', body)).status).toBe(200);
+      }
+      expect(calls.map((call) => call.action)).toEqual([
+        'modelNames',
+        'modelFieldNames',
+        'storeMediaFile',
+      ]);
+      expect(calls[2].params).toEqual({ filename: 'a.mp3', data: 'AAAA' });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test('refuses storeMediaFile by path or URL without touching AnkiConnect', async () => {
+    const realFetch = globalThis.fetch;
+    let fetched = false;
+    globalThis.fetch = (() => {
+      fetched = true;
+      throw new Error('must not be called');
+    }) as unknown as typeof fetch;
+    try {
+      for (const params of [
+        { filename: 'a.mp3', path: '/etc/passwd' },
+        { filename: 'a.mp3', url: 'http://169.254.169.254/' },
+        { filename: 'a.mp3', data: 'AAAA', path: '/etc/passwd' },
+        { filename: 'a.mp3' },
+      ]) {
+        const res = await post('/', { action: 'storeMediaFile', params });
+        expect(res.status).toBe(403);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          'storeMediaFile accepts only inline base64 data',
+        );
+      }
+      expect(fetched).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 describe('AnkiConnect connection and proxy errors', () => {
   test('GET reports the connected version and deck list', async () => {
     const realFetch = globalThis.fetch;
@@ -201,17 +255,43 @@ describe('AnkiConnect connection and proxy errors', () => {
 describe('POST /api/anki/sync-reviews', () => {
   const intruder = 'anki-route-intruder';
 
-  beforeEach(() => {
-    db.prepare("DELETE FROM settings WHERE key = 'ankiConnectUrl' AND userId IN ('local', ?)").run(
-      intruder,
-    );
+  const clear = () => {
+    db.prepare(
+      "DELETE FROM settings WHERE key IN ('ankiConnectUrl', 'ankiTransport') AND userId IN ('local', ?)",
+    ).run(intruder);
     db.prepare("DELETE FROM dailyStats WHERE userId = 'local'").run();
-  });
-  afterEach(() => {
-    db.prepare("DELETE FROM settings WHERE key = 'ankiConnectUrl' AND userId IN ('local', ?)").run(
-      intruder,
+  };
+  beforeEach(clear);
+  afterEach(clear);
+
+  test('the server transport reads AnkiConnect at ANKI_CONNECT_URL, not the browser URL', async () => {
+    db.prepare('INSERT INTO settings (userId, key, value) VALUES (?, ?, ?)').run(
+      'local',
+      'ankiConnectUrl',
+      '"http://127.0.0.1:8765"',
     );
-    db.prepare("DELETE FROM dailyStats WHERE userId = 'local'").run();
+    db.prepare('INSERT INTO settings (userId, key, value) VALUES (?, ?, ?)').run(
+      'local',
+      'ankiTransport',
+      '"server"',
+    );
+    const realFetch = globalThis.fetch;
+    const realEnv = process.env.ANKI_CONNECT_URL;
+    process.env.ANKI_CONNECT_URL = 'http://host-anki.example:8765';
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return Response.json({ result: [], error: null });
+    }) as unknown as typeof fetch;
+    try {
+      const res = await app.request('/sync-reviews', { method: 'POST' });
+      expect(res.status).toBe(200);
+      expect(urls).toEqual(['http://host-anki.example:8765']);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (realEnv === undefined) delete process.env.ANKI_CONNECT_URL;
+      else process.env.ANKI_CONNECT_URL = realEnv;
+    }
   });
 
   test('uses the current tenant URL and stores only valid normalized review days', async () => {
@@ -962,5 +1042,110 @@ describe('addon protocol handshake', () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+describe('POST /api/anki/sync-states', () => {
+  const setActive = (code: string) =>
+    db
+      .prepare(
+        `INSERT INTO settings (userId, key, value) VALUES ('local', 'targetLanguage', ?)
+         ON CONFLICT(userId, key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify(code));
+  const reset = () => {
+    clear();
+    db.prepare("DELETE FROM settings WHERE userId = 'local' AND key = 'targetLanguage'").run();
+  };
+  const languageOf = (text: string) =>
+    (
+      db.prepare('SELECT language FROM vocab WHERE text = ?').all(text) as Array<{
+        language: string;
+      }>
+    ).map((row) => row.language);
+  beforeEach(() => {
+    reset();
+    setActive('ru');
+  });
+  afterEach(reset);
+
+  test('a note id matches the entry in its own language', async () => {
+    seedVocab('el-1', 'σπίτι', { language: 'el', state: 'level1' });
+    markPushed('el-1', 501);
+
+    const res = await post('/sync-states', {
+      reviews: [{ noteId: 501, word: 'something else', type: 2, interval: 30 }],
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ updated: 1, created: 0, unchanged: 0, skipped: 0 });
+    expect(vocabRow('el-1')?.state).toBe('known');
+  });
+
+  test('a tagged language imports there, not into the active language', async () => {
+    const res = await post('/sync-states', {
+      reviews: [{ noteId: 7, word: 'θάλασσα', lang: 'el', type: 2, interval: 5 }],
+    });
+    expect(await res.json()).toEqual({ updated: 0, created: 1, unchanged: 0, skipped: 0 });
+    expect(languageOf('θάλασσα')).toEqual(['el']);
+    expect(
+      db.prepare('SELECT ankiNoteId, pushedToAnki FROM vocab WHERE text = ?').get('θάλασσα'),
+    ).toEqual({ ankiNoteId: 7, pushedToAnki: 1 });
+  });
+
+  test('an untagged word resolves when exactly one language has it', async () => {
+    seedVocab('zh-1', '海', { language: 'zh', state: 'new' });
+
+    const res = await post('/sync-states', { reviews: [{ word: '海', type: 1, interval: 0 }] });
+    expect(await res.json()).toEqual({ updated: 1, created: 0, unchanged: 0, skipped: 0 });
+    expect(vocabRow('zh-1')?.state).toBe('level1');
+  });
+
+  test('an untagged word that is unknown or ambiguous is skipped, never imported', async () => {
+    seedVocab('ru-1', 'mama', { language: 'ru', state: 'new' });
+    seedVocab('el-1', 'mama', { language: 'el', state: 'new' });
+
+    const res = await post('/sync-states', {
+      reviews: [
+        { word: 'mama', type: 2, interval: 30 },
+        { word: 'новое', type: 2, interval: 30 },
+      ],
+    });
+    expect(await res.json()).toEqual({ updated: 0, created: 0, unchanged: 0, skipped: 2 });
+    expect(vocabRow('ru-1')?.state).toBe('new');
+    expect(languageOf('новое')).toEqual([]);
+  });
+
+  test('never demotes, and leaves ignored entries alone', async () => {
+    seedVocab('ru-known', 'дом', { language: 'ru', state: 'known' });
+    seedVocab('ru-ignored', 'кот', { language: 'ru', state: 'ignored' });
+
+    const res = await post('/sync-states', {
+      reviews: [
+        { word: 'дом', lang: 'ru', type: 3, interval: 1 },
+        { word: 'кот', lang: 'ru', type: 2, interval: 40 },
+      ],
+    });
+    expect(await res.json()).toEqual({ updated: 0, created: 0, unchanged: 2, skipped: 0 });
+    expect(vocabRow('ru-known')?.state).toBe('known');
+    expect(vocabRow('ru-ignored')?.state).toBe('ignored');
+  });
+
+  test('rejects a body without a reviews array, and invalid items', async () => {
+    expect((await post('/sync-states', {})).status).toBe(400);
+    expect(
+      (await post('/sync-states', { reviews: [{ word: 'x', type: 9, interval: 1 }] })).status,
+    ).toBe(400);
+    expect(
+      (await post('/sync-states', { reviews: [{ word: 'x', lang: 'xx', type: 2, interval: 1 }] }))
+        .status,
+    ).toBe(400);
+  });
+
+  test('the add-on push still files an untagged word under the active language', async () => {
+    const res = await postAs(ANKI_PROTOCOL_CURRENT, '/reviews', {
+      reviews: [{ word: 'река', type: 2, interval: 30 }],
+    });
+    expect(res.status).toBe(200);
+    expect(languageOf('река')).toEqual(['ru']);
   });
 });

@@ -27,16 +27,23 @@ import { useLectorMode } from './use-env';
 
 export type AnkiTransport = 'ankiconnect' | 'addon';
 
-export function useAnkiTransport(): AnkiTransport | 'unknown' {
+/** The saved choice. 'server' is AnkiConnect reached through the API's POST /api/anki. */
+export type AnkiTransportSetting = 'ankiconnect' | 'server' | 'addon';
+
+export function parseAnkiTransport(value: unknown): AnkiTransportSetting {
+  return value === 'addon' || value === 'server' ? value : 'ankiconnect';
+}
+
+export function useAnkiTransportSetting(): AnkiTransportSetting | 'unknown' {
   const mode = useLectorMode();
-  const [selfhostChoice, setSelfhostChoice] = useState<AnkiTransport | 'unknown'>('unknown');
+  const [selfhostChoice, setSelfhostChoice] = useState<AnkiTransportSetting | 'unknown'>('unknown');
 
   useEffect(() => {
     if (mode !== 'selfhost') return;
     let cancelled = false;
     getSetting<string>('ankiTransport')
       .then((value) => {
-        if (!cancelled) setSelfhostChoice(value === 'addon' ? 'addon' : 'ankiconnect');
+        if (!cancelled) setSelfhostChoice(parseAnkiTransport(value));
       })
       .catch(() => {
         if (!cancelled) setSelfhostChoice('ankiconnect');
@@ -49,4 +56,10 @@ export function useAnkiTransport(): AnkiTransport | 'unknown' {
   if (mode === 'cloud') return 'addon';
   if (mode === 'unknown') return 'unknown';
   return selfhostChoice;
+}
+
+/** 'server' reads as 'ankiconnect': src/lib/anki.ts routes those calls itself. */
+export function useAnkiTransport(): AnkiTransport | 'unknown' {
+  const setting = useAnkiTransportSetting();
+  return setting === 'server' ? 'ankiconnect' : setting;
 }

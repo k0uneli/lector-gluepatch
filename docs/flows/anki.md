@@ -1,10 +1,10 @@
 # Anki domain
 
-This domain pushes cards out. It also writes the state of reviews back to Lector. Two transports exist. The Lector Sync add-on is the recommended transport. AnkiConnect is the legacy transport.
+This domain pushes cards out. It also writes the state of reviews back to Lector. Three transports exist. The Lector Sync add-on is the recommended transport. AnkiConnect is the legacy transport.
 
 The add-on is on AnkiWeb as [Lector Sync](https://ankiweb.net/shared/info/1098736891). The add-on code is `1098736891`. AnkiConnect stays available for a local self-host until Lector retires it.
 
-`useAnkiTransport` in `src/lib/anki-transport.ts` chooses the path. Cloud always uses `addon`. Self-host reads `settings.ankiTransport`. The self-host default is still `ankiconnect`.
+`useAnkiTransport` in `src/lib/anki-transport.ts` chooses the path. Cloud always uses `addon`. Self-host reads `settings.ankiTransport`. The self-host default is still `ankiconnect`. The value `server` is AnkiConnect through the API: `useAnkiTransport` reports it as `ankiconnect`, and `anki.ts` sends each call to `POST /api/anki`, which forwards it to `ANKI_CONNECT_URL`. Settings reads the raw value with `useAnkiTransportSetting`.
 
 ## Push to Anki
 
@@ -20,7 +20,7 @@ flowchart TD
   format -->|yes| custom[anki.ts addFormattedNote]
   custom --> tts["POST /api/tts, then storeMediaFile"]
   tts --> http
-  anki --> http["POST localhost:8765 addNote"]
+  anki --> http["addNote: POST ankiConnectUrl, or POST /api/anki when ankiTransport is server"]
   http --> mark[markVocabPushedToAnki]
   transport -->|addon| queue[queueForAnki]
   queue --> post["POST /api/anki/queue"]
@@ -61,8 +61,9 @@ flowchart TD
 - A sentence card without a Sentence (cloze) field is not a cloze. The reader then makes the target word optional.
 - A transcript line button (AnkiConnect only) sends the line to the sentence card, with the AI phrase translation. `GET /api/lessons/:id/clip` cuts the line from the uploaded audio or video with ffmpeg, as MP3. A YouTube lesson has no media file, so it uses server TTS.
 - In cloze practice, the drawer adds the looked-up word as a word card, built from the full sentence, never the blanked one. The word gets a level1 vocab entry when it has none. The feedback adds the sentence after any answer, correct or not.
-- A line has no target word. A cloze sentence format falls back to a Basic card. Line cards carry the tag `lector-sentence`, not `lector`, so `syncWordStates` never reads them.
-- `GET /api/anki` and `POST /api/anki` still proxy AnkiConnect. The web client does not use them for export.
+- A line has no target word. A cloze sentence format falls back to a Basic card. Line cards carry the tag `lector-sentence`, not `lector`, so `collectAnkiReviews` never reads them.
+- `POST /api/anki` forwards one allowlisted AnkiConnect action to `ANKI_CONNECT_URL`. The `server` transport uses it for every call. `storeMediaFile` passes only with inline `data`, never `path` or `url`. After `addNote` the API asks Anki to sync.
+- In the `server` transport, `/sync-reviews` reads `ANKI_CONNECT_URL` and ignores the `ankiConnectUrl` setting.
 
 ### Tables
 
@@ -81,27 +82,35 @@ Two writers: vocab state, and heatmap day counts.
 ```mermaid
 flowchart TD
   sync[Sync] --> transport{Transport}
-  transport -->|ankiconnect vocab| cards[anki.ts syncWordStates]
-  cards --> reconcile[reconcileAnkiStates]
-  reconcile --> vocab[updateVocabState or saveVocab]
+  transport -->|ankiconnect vocab| cards[anki.ts collectAnkiReviews]
+  cards --> states["POST /api/anki/sync-states"]
+  states --> reconcile[reconcileReviewItems]
+  reconcile --> vocab[vocab and knownWords]
   transport -->|ankiconnect heatmap| days["POST /api/anki/sync-reviews"]
   days --> ankiConnect[getNumCardsReviewedByDay]
   transport -->|addon| reviews["POST /api/anki/reviews"]
-  reviews --> map[ankiCardToState]
-  map --> vocab
+  reviews --> reconcile
   reviews --> heatmap[upsertAnkiReviewDays]
 ```
 
 | Role | Path | Function |
 | --- | --- | --- |
-| Client | `src/lib/anki.ts` | `syncWordStates`, `ankiCardToState`, `reconcileAnkiStates` |
+| Client | `src/lib/anki.ts` | `collectAnkiReviews`, `syncAnkiStates`, `ankiCardToState` |
 | Vocab page | `src/app/vocab/page.tsx` | `handleSyncWithAnki` |
 | Stats | `src/app/stats/page.tsx` | `syncAnkiReviews` |
 | Client | `src/lib/data-layer.ts` | `syncAnkiReviews` |
-| API | `api/src/routes/anki.ts` | `POST /reviews`, `POST /sync-reviews` |
+| API | `api/src/routes/anki.ts` | `POST /sync-states`, `POST /reviews`, `POST /sync-reviews`, `reconcileReviewItems` |
 | Add-on | `anki-addon/lector/sync.py` | `post_reviews`, `flush_reviews` |
 
-For a note type in `settings.ankiNoteFormats`, `syncWordStates` reads the word from the field mapped to Word. A card of that note type with an empty Word field is skipped.
+For a note type in `settings.ankiNoteFormats`, `collectAnkiReviews` reads the word from the field mapped to Word. A card of that note type with an empty Word field is skipped.
+
+The AnkiConnect sync reads Anki with `findCards` and `cardsInfo` only. It never writes to Anki. The browser sends one item per card, and the server finds each card's language:
+
+1. The card's note ID equals a vocab row's `ankiNoteId`. The card takes that row and its language.
+2. The card carries a `lector-<code>` tag. Lector adds that tag to each new word, basic and cloze card. The client asks `findCards` once per enabled language.
+3. The word is in the vocab of exactly one language.
+
+Otherwise the card is skipped, and the toast counts it. A skipped card is never imported into the active language. The add-on's `POST /reviews` keeps its contract: an item without `lang` goes to the active language.
 
 Upgrade only. The path never demotes and never touches `ignored`. New Anki cards (`type === 0`) skip. Map: Learning to `level1`, Relearning to `level2`, Young to `level4`, Mature to `known`.
 
