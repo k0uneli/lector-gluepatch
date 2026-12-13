@@ -22,6 +22,7 @@ const settings: PodcastSettings = {
   slowTempo: 0.85,
   explainBelow: 'level3',
   mode: 'original',
+  phraseWords: 4,
 };
 
 interface Call {

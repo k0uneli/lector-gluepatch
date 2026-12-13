@@ -188,7 +188,7 @@ function estimate(userId: string, pack: LanguageConfig, range: SourceRange) {
   for (const paragraph of selected) {
     const parts = paragraphSentences(paragraph, pack);
     sentences += parts.length;
-    if (settings.mode === 'simple') {
+    if (settings.mode === 'simple' || settings.mode === 'phrase') {
       // Read twice, plus an English translation of about the same length.
       for (const sentence of parts) characters += sentence.length * 3;
       continue;

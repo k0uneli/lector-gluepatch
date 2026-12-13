@@ -4,7 +4,9 @@ import type { LanguageConfig } from '../languages';
 import {
   PODCAST_ENGINES,
   PODCAST_EXPLAIN_LEVELS,
+  PODCAST_MAX_PHRASE_WORDS,
   PODCAST_MAX_SLOW_TEMPO,
+  PODCAST_MIN_PHRASE_WORDS,
   PODCAST_MIN_SLOW_TEMPO,
   PODCAST_MODES,
 } from '../settings-keys';
@@ -17,6 +19,7 @@ export type PodcastMode = (typeof PODCAST_MODES)[number];
 export const DEFAULT_GOOGLE_PERSONA = 'Aoede';
 export const DEFAULT_ELEVEN_MODEL = 'eleven_multilingual_v2';
 export const DEFAULT_SLOW_TEMPO = 0.75;
+export const DEFAULT_PHRASE_WORDS = 4;
 
 export interface PodcastSettings {
   engine: PodcastEngineId | null;
@@ -38,6 +41,8 @@ export interface PodcastSettings {
   slowTempo: number;
   explainBelow: ExplainBelow;
   mode: PodcastMode;
+  /** Phrase mode: the rough number of words in each phrase. */
+  phraseWords: number;
 }
 
 function readSetting(userId: string, key: string): unknown {
@@ -77,6 +82,7 @@ export function readPodcastSettings(userId: string): PodcastSettings {
   const persona = readSetting(userId, 'podcastGoogleVoice');
   const elevenVoices = readSetting(userId, 'podcastElevenVoices');
   const mode = readSetting(userId, 'podcastMode');
+  const phraseWords = Number(readSetting(userId, 'podcastPhraseWords'));
   return {
     engine: (PODCAST_ENGINES as readonly unknown[]).includes(engine)
       ? (engine as PodcastEngineId)
@@ -99,6 +105,12 @@ export function readPodcastSettings(userId: string): PodcastSettings {
       ? (explainBelow as ExplainBelow)
       : DEFAULT_EXPLAIN_BELOW,
     mode: (PODCAST_MODES as readonly unknown[]).includes(mode) ? (mode as PodcastMode) : 'original',
+    phraseWords:
+      Number.isInteger(phraseWords) &&
+      phraseWords >= PODCAST_MIN_PHRASE_WORDS &&
+      phraseWords <= PODCAST_MAX_PHRASE_WORDS
+        ? phraseWords
+        : DEFAULT_PHRASE_WORDS,
   };
 }
 

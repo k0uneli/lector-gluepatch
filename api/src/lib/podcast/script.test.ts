@@ -3,14 +3,18 @@ import { describe, expect, test } from 'bun:test';
 import type { WordClass } from '../dictionary-db';
 import { getLanguageConfig } from '../languages';
 import {
+  alignPhrases,
   assembleParagraph,
+  assemblePhraseParagraph,
   assembleSimpleParagraph,
   buildScriptPrompt,
+  buildPhraseScriptPrompt,
   buildSimpleScriptPrompt,
   describeEntry,
   describeSource,
   episodeIntro,
   knownForPodcast,
+  parsePhrases,
   parseScriptNotes,
   parseSentenceTranslations,
   parseTranslation,
@@ -338,5 +342,114 @@ describe('simple mode', () => {
     expect(prompt).toContain('1. Кот спит.\n2. Кот ест.');
     expect(prompt).toContain('Раньше.');
     expect(prompt).toContain('{"sentences": [{"n": 1, "translation": "..."}]}');
+  });
+});
+
+describe('phrase mode', () => {
+  const sentence = 'Старый кот, конечно, спит на тёплой печке.';
+
+  test('alignPhrases cuts the source at the phrase ends, keeping its punctuation', () => {
+    expect(alignPhrases(sentence, ['Старый кот', 'конечно', 'спит на тёплой печке'])).toEqual([
+      'Старый кот,',
+      'конечно,',
+      'спит на тёплой печке.',
+    ]);
+  });
+
+  test('alignPhrases tolerates changed case, accents and dropped punctuation', () => {
+    expect(
+      alignPhrases('Το σπίτι, όμως, είναι μεγάλο.', ['το σπιτι ομως', 'ΕΊΝΑΙ ΜΕΓΑΛΟ']),
+    ).toEqual(['Το σπίτι, όμως,', 'είναι μεγάλο.']);
+    expect(alignPhrases('Λόγος', ['ΛΟΓΟΣ'])).toEqual(['Λόγος']);
+    expect(alignPhrases('«Да», — сказал он.', ['Да', 'сказал он'])).toEqual([
+      '«Да»,',
+      '— сказал он.',
+    ]);
+  });
+
+  test('alignPhrases refuses phrases that skip, change, add or reorder words', () => {
+    expect(alignPhrases(sentence, ['Старый кот', 'спит на тёплой печке'])).toBeNull();
+    expect(alignPhrases(sentence, ['Старый кот', 'конечно', 'спит на печке'])).toBeNull();
+    expect(
+      alignPhrases(sentence, ['Старый кот', 'конечно', 'спит на тёплой печке', 'ещё']),
+    ).toBeNull();
+    expect(alignPhrases(sentence, ['конечно', 'Старый кот', 'спит на тёплой печке'])).toBeNull();
+    expect(alignPhrases(sentence, [])).toBeNull();
+    expect(alignPhrases(sentence, ['Старый кот', '—', 'конечно, спит на тёплой печке'])).toBeNull();
+  });
+
+  test('alignPhrases works without spaces between words', () => {
+    expect(alignPhrases('我今天很高兴，因为下雨了。', ['我今天很高兴', '因为下雨了'])).toEqual([
+      '我今天很高兴，',
+      '因为下雨了。',
+    ]);
+  });
+
+  test('parsePhrases keeps matching sentences and drops the rest', () => {
+    const sentences = [sentence, 'Кот ест.'];
+    const parsed = parsePhrases(
+      {
+        sentences: [
+          {
+            n: 1,
+            phrases: [
+              { text: 'Старый кот', translation: ' The old  «cat» ' },
+              { text: 'конечно', translation: '' },
+              { text: '…', translation: 'ignored' },
+              { text: 'спит на тёплой печке', translation: 'sleeps on the warm stove' },
+            ],
+          },
+          { n: 2, phrases: [{ text: 'Кот пьёт', translation: 'The cat drinks' }] },
+          { n: 7, phrases: [{ text: 'Кот ест', translation: 'x' }] },
+          'junk',
+        ],
+      },
+      sentences,
+    );
+    expect(parsed).toEqual([
+      [
+        { text: 'Старый кот,', translation: 'The old cat' },
+        { text: 'конечно,', translation: null },
+        { text: 'спит на тёплой печке.', translation: 'sleeps on the warm stove' },
+      ],
+      null,
+    ]);
+    expect(parsePhrases(null, sentences)).toEqual([null, null]);
+  });
+
+  test('assemblePhraseParagraph reads, translates, then reads again, phrase by phrase', () => {
+    expect(
+      assemblePhraseParagraph({
+        sentences: [
+          [
+            { text: 'Старый кот,', translation: 'The old cat' },
+            { text: 'спит.', translation: null },
+          ],
+        ],
+        intro: 'Welcome.',
+        outro: 'Bye.',
+      }),
+    ).toEqual([
+      { kind: 'intro', text: 'Welcome.' },
+      { kind: 'slow', text: 'Старый кот,' },
+      { kind: 'translation', text: 'The old cat' },
+      { kind: 'repeat', text: 'Старый кот,' },
+      { kind: 'slow', text: 'спит.' },
+      { kind: 'repeat', text: 'спит.' },
+      { kind: 'outro', text: 'Bye.' },
+    ]);
+  });
+
+  test('buildPhraseScriptPrompt asks for phrases of the set size', () => {
+    const prompt = buildPhraseScriptPrompt({
+      languageName: 'Russian',
+      source: null,
+      sentences: [sentence],
+      previous: null,
+      phraseWords: 3,
+    });
+    expect(prompt).toContain('phrases of about 3 words');
+    expect(prompt).toContain(`1. ${sentence}`);
+    expect(prompt).toContain('"phrases": [{"text": "...", "translation": "..."}]');
   });
 });

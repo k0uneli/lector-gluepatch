@@ -11,6 +11,7 @@ import { createEpisode, deleteEpisode } from './store';
 import {
   processNextParagraph,
   type NotesRequest,
+  type PhrasesRequest,
   type PodcastWorkerDeps,
   type TranslationsRequest,
 } from './worker';
@@ -34,6 +35,7 @@ const settings: PodcastSettings = {
   slowTempo: 0.5,
   explainBelow: 'level3',
   mode: 'original',
+  phraseWords: 3,
 };
 
 const toolkit: AudioToolkit = {
@@ -50,11 +52,14 @@ let requests: NotesRequest[] = [];
 let writeNotes: PodcastWorkerDeps['writeNotes'];
 let translationRequests: TranslationsRequest[] = [];
 let writeTranslations: PodcastWorkerDeps['writeTranslations'];
+let phraseRequests: PhrasesRequest[] = [];
+let writePhrases: PodcastWorkerDeps['writePhrases'];
 
 const deps: PodcastWorkerDeps = {
   settings: () => settings,
   writeNotes: (userId, request) => writeNotes(userId, request),
   writeTranslations: (userId, request) => writeTranslations(userId, request),
+  writePhrases: (userId, request) => writePhrases(userId, request),
   voice: () => ({ speak: async (text) => new Uint8Array(text.length) }),
   describe: (_userId, word) => `gloss of ${word}`,
   finder: (known, pack) => new UnknownWordFinder(known, pack, () => null),
@@ -99,7 +104,7 @@ function segments(lessonId: string) {
   }>;
 }
 
-function queueEpisode(paragraphs = PARAGRAPHS, mode: 'original' | 'simple' = 'original') {
+function queueEpisode(paragraphs = PARAGRAPHS, mode: PodcastSettings['mode'] = 'original') {
   const result = createEpisode(USER, {
     source: {
       id: 'chapter-1',
@@ -144,6 +149,17 @@ beforeEach(() => {
   writeTranslations = async (_userId, request) => {
     translationRequests.push(request);
     return request.sentences.map((sentence) => `EN ${sentence}`);
+  };
+  phraseRequests = [];
+  writePhrases = async (_userId, request) => {
+    phraseRequests.push(request);
+    return request.sentences.map((sentence) => {
+      const words = sentence.split(' ');
+      const cut = Math.ceil(words.length / 2);
+      return [words.slice(0, cut), words.slice(cut)]
+        .filter((part) => part.length > 0)
+        .map((part) => ({ text: part.join(' '), translation: `EN ${part.join(' ')}` }));
+    });
   };
 });
 
@@ -350,6 +366,66 @@ describe('processNextParagraph in simple mode', () => {
     expect(outcome).toMatchObject({
       state: 'retrying',
       error: 'The model returned no translations',
+    });
+  });
+});
+
+describe('processNextParagraph in phrase mode', () => {
+  test('reads each phrase, its English, then the phrase again', async () => {
+    const queued = queueEpisode(PARAGRAPHS, 'phrase');
+    expect(queued.mode).toBe('phrase');
+
+    await processNextParagraph(deps);
+    expect(segments(queued.lessonId).map((s) => [s.lang, s.text])).toEqual([
+      ['en', expect.stringContaining('a few words at a time')],
+      [null, 'Кот видит'],
+      ['en', 'EN Кот видит'],
+      [null, 'Кот видит'],
+      [null, 'дом.'],
+      ['en', 'EN дом.'],
+      [null, 'дом.'],
+      [null, 'Дом'],
+      ['en', 'EN Дом'],
+      [null, 'Дом'],
+      [null, 'большой.'],
+      ['en', 'EN большой.'],
+      [null, 'большой.'],
+    ]);
+    expect(requests).toHaveLength(0);
+    expect(translationRequests).toHaveLength(0);
+    expect(phraseRequests[0]).toMatchObject({
+      languageName: 'Russian',
+      sentences: ['Кот видит дом.', 'Дом большой.'],
+      previous: null,
+      phraseWords: 3,
+    });
+
+    expect(await processNextParagraph(deps)).toEqual({ state: 'done', episodeId: queued.id });
+    expect(phraseRequests[1].previous).toBe(PARAGRAPHS[0]);
+  });
+
+  test('reads an unmatched sentence whole, and retries when no sentence matched', async () => {
+    const queued = queueEpisode(['Кот спит. Кот ест.'], 'phrase');
+    writePhrases = async () => [null, [{ text: 'Кот ест.', translation: 'The cat eats.' }]];
+    await processNextParagraph(deps);
+    expect(
+      segments(queued.lessonId)
+        .map((s) => s.text)
+        .slice(1),
+    ).toEqual([
+      'Кот спит.',
+      'Кот спит.',
+      'Кот ест.',
+      'The cat eats.',
+      'Кот ест.',
+      'That is the end of this episode. Thank you for listening.',
+    ]);
+
+    queueEpisode(['Кот спит.'], 'phrase');
+    writePhrases = async () => [null];
+    expect(await processNextParagraph(deps)).toMatchObject({
+      state: 'retrying',
+      error: 'The model returned no phrases that match the text',
     });
   });
 });

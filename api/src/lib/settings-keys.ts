@@ -38,6 +38,8 @@ export const MAX_SETTING_VALUE_BYTES = 64 * 1024;
 /** ElevenLabs voice IDs are 20 characters. */
 const MAX_ELEVEN_VOICE_ID_LENGTH = 32;
 export const MAX_ELEVEN_VOICES = 8;
+export const PODCAST_MIN_PHRASE_WORDS = 2;
+export const PODCAST_MAX_PHRASE_WORDS = 8;
 
 const SETTING_VALUE_BYTE_LIMITS: Record<string, number> = {
   // A list of registry codes with no repeats, so the whole registry is the most
@@ -67,6 +69,7 @@ const SETTING_VALUE_BYTE_LIMITS: Record<string, number> = {
   podcastSlowTempo: 8,
   podcastExplainBelow: Buffer.byteLength(JSON.stringify('level3'), 'utf8'),
   podcastMode: Buffer.byteLength(JSON.stringify('original'), 'utf8'),
+  podcastPhraseWords: String(PODCAST_MAX_PHRASE_WORDS).length,
 };
 
 export function settingValueByteLimit(key: string): number {
@@ -116,8 +119,10 @@ export const KNOWN_SETTING_KEYS = new Set([
   'podcastElevenVoices',
   'podcastSlowTempo',
   'podcastExplainBelow',
-  // 'original' explains each sentence; 'simple' reads it, its English, then it again.
+  // 'original' explains each sentence; 'simple' reads it, its English, then it again;
+  // 'phrase' does the same for each phrase of about podcastPhraseWords words.
   'podcastMode',
+  'podcastPhraseWords',
   // Legacy provider keys — no longer written by the UI, but db.ts boot
   // migrations still read them and older DBs/CLI flows may round-trip them.
   'ollamaModel',
@@ -186,7 +191,7 @@ export const STT_PROTOCOLS = ['http', 'realtime'] as const;
 export const PODCAST_ENGINES = ['google', 'local', 'elevenlabs'] as const;
 /** Words below this state get explained. 'level3' explains new, level1 and level2 words. */
 export const PODCAST_EXPLAIN_LEVELS = ['level1', 'level3', 'known'] as const;
-export const PODCAST_MODES = ['original', 'simple'] as const;
+export const PODCAST_MODES = ['original', 'simple', 'phrase'] as const;
 /** ffmpeg's atempo filter takes 0.5 and up; faster than 1 defeats the slow read. */
 export const PODCAST_MIN_SLOW_TEMPO = 0.5;
 export const PODCAST_MAX_SLOW_TEMPO = 1;
@@ -253,6 +258,16 @@ export function validateSettingWrite(key: string, value: unknown): string | null
       value > PODCAST_MAX_SLOW_TEMPO
     ) {
       return `podcastSlowTempo must be a number from ${PODCAST_MIN_SLOW_TEMPO} to ${PODCAST_MAX_SLOW_TEMPO}`;
+    }
+  }
+  if (key === 'podcastPhraseWords' && value !== '' && value !== null) {
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < PODCAST_MIN_PHRASE_WORDS ||
+      value > PODCAST_MAX_PHRASE_WORDS
+    ) {
+      return `podcastPhraseWords must be a whole number from ${PODCAST_MIN_PHRASE_WORDS} to ${PODCAST_MAX_PHRASE_WORDS}`;
     }
   }
   if (URL_SETTING_KEYS.has(key) && value !== '' && value !== null) {

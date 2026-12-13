@@ -14,6 +14,7 @@ const MAX_NOTES_PER_SENTENCE = 8;
 const MAX_NOTE_CHARS = 600;
 const MAX_FACT_CHARS = 300;
 const MAX_TRANSLATION_CHARS = 4000;
+const MAX_PHRASE_TRANSLATION_CHARS = 300;
 
 const STATE_RANK: Record<WordState, number> = {
   new: 0,
@@ -293,6 +294,123 @@ export async function writeSentenceTranslations(
   return parseSentenceTranslations(raw, opts.sentences.length);
 }
 
+/** Phrase mode: each numbered sentence cut into phrases of about `phraseWords` words, each translated. */
+export function buildPhraseScriptPrompt(
+  opts: Omit<ScriptRequest, 'sentences'> & {
+    sentences: readonly string[];
+    phraseWords: number;
+  },
+): string {
+  const lang = opts.languageName;
+  const n = opts.phraseWords;
+  const source = opts.source ? ` The text is ${opts.source}.` : '';
+  const previous = opts.previous
+    ? `\nThe paragraph before this one, for context only:\n${opts.previous}\n`
+    : '';
+  const numbered = opts.sentences.map((sentence, i) => `${i + 1}. ${sentence}`).join('\n');
+  return `You split ${lang} sentences into short phrases for an English speaker who is learning ${lang}.${source} Each phrase is read aloud, then your English translation of it, then the phrase again.
+
+Split each numbered sentence into phrases of about ${n} words. Cut where the meaning allows a pause, so that each phrase is a unit: keep a preposition with its noun phrase, an article or adjective with its noun, and a negation or particle with its verb. A phrase may have a word or two more or fewer than ${n} when that keeps a unit together.
+Copy each phrase exactly as it is written in the sentence. In order, the phrases of a sentence must hold every word of the sentence once: do not skip, repeat, reorder or change any word.
+Translate each phrase into English as it is meant in this sentence, close enough to the words that the learner can match them. Use no guillemets.
+${previous}
+Sentences:
+${numbered}
+
+Respond with ONLY a JSON object in this exact format (no markdown, no code blocks). "n" is the sentence number.
+{"sentences": [{"n": 1, "phrases": [{"text": "...", "translation": "..."}]}]}`;
+}
+
+export interface Phrase {
+  text: string;
+  translation: string | null;
+}
+
+/** Letters and digits only, without case or accents, so the model's copy can be matched to the source. */
+function matchKey(ch: string): string {
+  if (!/[\p{L}\p{N}]/u.test(ch)) return '';
+  return ch.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase().replace(/ς/g, 'σ');
+}
+
+/**
+ * The source sentence cut where each phrase ends, so the spoken text is the source's own.
+ * Null when the phrases do not spell out the sentence, or one has no letter or digit.
+ */
+export function alignPhrases(sentence: string, phrases: readonly string[]): string[] | null {
+  const chars = Array.from(sentence);
+  const keys = chars.map(matchKey);
+  const letters = keys.flatMap((key, i) => (key ? [i] : []));
+  const ends: number[] = [];
+  let next = 0;
+  for (const phrase of phrases) {
+    const wanted = Array.from(phrase).map(matchKey).filter(Boolean);
+    if (wanted.length === 0) return null;
+    for (const key of wanted) {
+      if (next >= letters.length || keys[letters[next]] !== key) return null;
+      next++;
+    }
+    let end = letters[next - 1] + 1;
+    while (end < chars.length && !keys[end] && !/\s/u.test(chars[end])) end++;
+    ends.push(end);
+  }
+  if (ends.length === 0 || next !== letters.length) return null;
+  ends[ends.length - 1] = chars.length;
+  let start = 0;
+  return ends.map((end) => {
+    const text = chars.slice(start, end).join('').trim();
+    start = end;
+    return text;
+  });
+}
+
+/** The phrases of each sentence; null for a sentence whose phrases do not match its text. */
+export function parsePhrases(raw: unknown, sentences: readonly string[]): (Phrase[] | null)[] {
+  const out: (Phrase[] | null)[] = sentences.map(() => null);
+  const items =
+    raw && typeof raw === 'object' && Array.isArray((raw as { sentences?: unknown }).sentences)
+      ? ((raw as { sentences: unknown[] }).sentences as unknown[])
+      : [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const { n, phrases } = item as { n?: unknown; phrases?: unknown };
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > sentences.length) continue;
+    if (!Array.isArray(phrases)) continue;
+    const given = phrases
+      .filter(
+        (p): p is { text: string; translation?: unknown } =>
+          !!p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string',
+      )
+      .filter((p) => /[\p{L}\p{N}]/u.test(p.text));
+    const texts = alignPhrases(
+      sentences[n - 1],
+      given.map((p) => p.text),
+    );
+    if (!texts) continue;
+    out[n - 1] = texts.map((text, i) => {
+      const raw = given[i].translation;
+      const translation =
+        typeof raw === 'string' ? raw.replace(/[«»]/g, '').replace(/\s+/g, ' ').trim() : '';
+      return {
+        text,
+        translation: translation ? translation.slice(0, MAX_PHRASE_TRANSLATION_CHARS) : null,
+      };
+    });
+  }
+  return out;
+}
+
+export async function writePhrases(
+  provider: LLMProvider,
+  opts: Parameters<typeof buildPhraseScriptPrompt>[0],
+): Promise<(Phrase[] | null)[]> {
+  const raw = await completeJson<unknown>(provider, {
+    messages: [{ role: 'user', content: buildPhraseScriptPrompt(opts) }],
+    maxTokens: 6000,
+    task: 'podcast-script',
+  });
+  return parsePhrases(raw, opts.sentences);
+}
+
 export interface ParagraphScript {
   notes: ScriptNote[][];
   translation: string | null;
@@ -361,6 +479,12 @@ export function simpleEpisodeIntro(opts: Parameters<typeof episodeIntro>[0]): st
   return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence, then its English translation, then the sentence again.`;
 }
 
+export function phraseEpisodeIntro(opts: Parameters<typeof episodeIntro>[0]): string {
+  const book = opts.bookTitle ? `, from ${spokenTitle(opts.bookTitle, opts.pack)}` : '';
+  const range = opts.wholeChapter ? '' : `, paragraphs ${opts.paraFrom} to ${opts.paraTo}`;
+  return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence a few words at a time: each phrase, then its English translation, then the phrase again.`;
+}
+
 export const EPISODE_OUTRO = 'That is the end of this episode. Thank you for listening.';
 
 /**
@@ -417,6 +541,25 @@ export function assembleSimpleParagraph(opts: {
     if (translation) lines.push({ kind: 'translation', text: translation });
     lines.push({ kind: 'repeat', text: sentence });
   });
+  if (opts.outro) lines.push({ kind: 'outro', text: opts.outro });
+  return lines;
+}
+
+/** Phrase mode: each phrase slowly, its English translation, then the phrase again at normal speed. */
+export function assemblePhraseParagraph(opts: {
+  sentences: readonly (readonly Phrase[])[];
+  intro?: string;
+  outro?: string;
+}): ScriptLine[] {
+  const lines: ScriptLine[] = [];
+  if (opts.intro) lines.push({ kind: 'intro', text: opts.intro });
+  for (const phrases of opts.sentences) {
+    for (const phrase of phrases) {
+      lines.push({ kind: 'slow', text: phrase.text });
+      if (phrase.translation) lines.push({ kind: 'translation', text: phrase.translation });
+      lines.push({ kind: 'repeat', text: phrase.text });
+    }
+  }
   if (opts.outro) lines.push({ kind: 'outro', text: opts.outro });
   return lines;
 }

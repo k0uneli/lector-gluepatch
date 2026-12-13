@@ -143,12 +143,14 @@ test.describe('Podcast settings: ElevenLabs voice per language', () => {
   });
 });
 
-test.describe('Podcast settings: original or simple mode', () => {
+test.describe('Podcast settings: original, simple or phrase mode', () => {
   test.beforeEach(async ({ page }) => {
     await page.request.delete(apiUrl('/api/settings/podcastMode')).catch(() => {});
+    await page.request.delete(apiUrl('/api/settings/podcastPhraseWords')).catch(() => {});
   });
   test.afterEach(async ({ page }) => {
     await page.request.delete(apiUrl('/api/settings/podcastMode')).catch(() => {});
+    await page.request.delete(apiUrl('/api/settings/podcastPhraseWords')).catch(() => {});
   });
 
   test('switches to simple mode, hides the word options, and keeps the choice', async ({
@@ -180,6 +182,55 @@ test.describe('Podcast settings: original or simple mode', () => {
     await expect
       .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastMode'))).json())
       .toBe('original');
+  });
+
+  test('phrase mode shows the phrase size, defaults to 4, and keeps a change', async ({ page }) => {
+    await mockOverview(page);
+    await page.goto('/settings');
+    await expect(page.getByTestId('podcast-settings')).toBeVisible();
+    await expect(page.getByTestId('podcast-phrase-words-slider')).toHaveCount(0);
+
+    await page.getByTestId('podcast-mode-phrase').click();
+    await expect(page.getByTestId('podcast-mode-phrase')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('podcast-mode-description')).toContainText(
+      'a few words at a time',
+    );
+    await expect(page.getByTestId('podcast-explain')).toHaveCount(0);
+    await expect(page.getByTestId('podcast-phrase-words-value')).toHaveText('about 4');
+    await expect
+      .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastMode'))).json())
+      .toBe('phrase');
+
+    await page.getByTestId('podcast-phrase-words-slider').getByRole('slider').focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.getByTestId('podcast-phrase-words-value')).toHaveText('about 3');
+    await expect
+      .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastPhraseWords'))).json())
+      .toBe(3);
+
+    await page.keyboard.press('Home');
+    await expect(page.getByTestId('podcast-phrase-words-value')).toHaveText('about 2');
+    await page.keyboard.press('End');
+    await expect(page.getByTestId('podcast-phrase-words-value')).toHaveText('about 8');
+    await expect
+      .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastPhraseWords'))).json())
+      .toBe(8);
+
+    await page.reload();
+    await expect(page.getByTestId('podcast-mode-phrase')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('podcast-phrase-words-value')).toHaveText('about 8');
+
+    await page.getByTestId('podcast-mode-simple').click();
+    await expect(page.getByTestId('podcast-phrase-words-slider')).toHaveCount(0);
+  });
+
+  test('the API refuses a phrase size out of range', async ({ page }) => {
+    for (const value of [1, 9, 2.5, '4']) {
+      const res = await page.request.put(apiUrl('/api/settings/podcastPhraseWords'), {
+        data: { value },
+      });
+      expect(res.status()).toBe(400);
+    }
   });
 
   test('the API refuses a mode that does not exist', async ({ page }) => {

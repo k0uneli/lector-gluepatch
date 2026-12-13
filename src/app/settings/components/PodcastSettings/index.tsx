@@ -24,6 +24,10 @@ import { useActiveLanguage, useEnabledLanguages } from '@/utils/hooks';
 /** Mirrors DEFAULT_GOOGLE_PERSONA and DEFAULT_SLOW_TEMPO in api/src/lib/podcast/settings.ts. */
 const DEFAULT_PERSONA = 'Aoede';
 const DEFAULT_TEMPO = 0.75;
+/** Mirrors DEFAULT_PHRASE_WORDS and PODCAST_MIN/MAX_PHRASE_WORDS on the server. */
+const DEFAULT_PHRASE_WORDS = 4;
+const MIN_PHRASE_WORDS = 2;
+const MAX_PHRASE_WORDS = 8;
 
 const EXPLAIN_OPTIONS: Array<{ value: PodcastExplainBelow; label: string }> = [
   { value: 'level1', label: 'Only new words' },
@@ -43,6 +47,12 @@ const MODE_OPTIONS: Array<{ value: PodcastMode; label: string; description: stri
     label: 'Simple mode',
     description:
       'Each sentence is read slowly, then in English, then again at normal speed. Nothing is explained.',
+  },
+  {
+    value: 'phrase',
+    label: 'Phrase mode',
+    description:
+      'Each sentence is read a few words at a time: each phrase slowly, then in English, then again at normal speed.',
   },
 ];
 
@@ -97,6 +107,8 @@ export default function PodcastSettings() {
   const [tempo, setTempo] = useState(DEFAULT_TEMPO);
   const [explainBelow, setExplainBelow] = useState<PodcastExplainBelow>('level3');
   const [mode, setMode] = useState<PodcastMode>('original');
+  const [phraseWords, setPhraseWords] = useState(DEFAULT_PHRASE_WORDS);
+  const phraseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [testing, setTesting] = useState<PodcastEngineId | null>(null);
   const tempoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -113,8 +125,11 @@ export default function PodcastSettings() {
       if (typeof settings.podcastGoogleVoice === 'string') setPersona(settings.podcastGoogleVoice);
       setElevenVoices(voiceMap(settings.podcastElevenVoices));
       if (typeof settings.podcastSlowTempo === 'number') setTempo(settings.podcastSlowTempo);
-      if (settings.podcastMode === 'original' || settings.podcastMode === 'simple') {
-        setMode(settings.podcastMode);
+      if (MODE_OPTIONS.some((option) => option.value === settings.podcastMode)) {
+        setMode(settings.podcastMode as PodcastMode);
+      }
+      if (typeof settings.podcastPhraseWords === 'number') {
+        setPhraseWords(settings.podcastPhraseWords);
       }
       if (
         settings.podcastExplainBelow === 'level1' ||
@@ -331,8 +346,8 @@ export default function PodcastSettings() {
           </span>
         </div>
         <p className="mb-3 text-xs text-muted-foreground">
-          How fast each sentence is read the first time.{' '}
-          {mode === 'simple'
+          How fast each {mode === 'phrase' ? 'phrase' : 'sentence'} is read the first time.{' '}
+          {mode !== 'original'
             ? 'The second reading is at normal speed.'
             : 'The paragraph at the end is read at normal speed.'}{' '}
           Changes apply to new paragraphs.
@@ -352,6 +367,40 @@ export default function PodcastSettings() {
           }}
         />
       </div>
+
+      {mode === 'phrase' && (
+        <div>
+          <div className="flex items-baseline justify-between">
+            <label id="podcast-phrase-words-label" className="text-sm font-medium text-foreground">
+              Words per phrase
+            </label>
+            <span
+              className="text-sm text-muted-foreground"
+              data-testid="podcast-phrase-words-value"
+            >
+              about {phraseWords}
+            </span>
+          </div>
+          <p className="mb-3 text-xs text-muted-foreground">
+            The AI cuts each sentence at natural breaks, so a phrase can have a word or two more or
+            fewer. Changes apply to new paragraphs.
+          </p>
+          <Slider
+            value={[phraseWords]}
+            min={MIN_PHRASE_WORDS}
+            max={MAX_PHRASE_WORDS}
+            step={1}
+            aria-labelledby="podcast-phrase-words-label"
+            data-testid="podcast-phrase-words-slider"
+            onValueChange={(value) => {
+              const next = Math.round(first(value));
+              setPhraseWords(next);
+              if (phraseTimer.current) clearTimeout(phraseTimer.current);
+              phraseTimer.current = setTimeout(() => save('podcastPhraseWords', next), 400);
+            }}
+          />
+        </div>
+      )}
 
       {mode === 'original' && (
         <div>

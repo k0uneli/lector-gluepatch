@@ -271,6 +271,19 @@ test.describe('Podcast tab', () => {
     }
   });
 
+  test('real API: in phrase mode the estimate reads phrase by phrase', async ({ page }) => {
+    await page.request.put(apiUrl('/api/settings/podcastMode'), { data: { value: 'phrase' } });
+    try {
+      await createBook(page);
+      await page.goto('/podcast');
+      await chooseChapter(page);
+      await expect(page.getByTestId('podcast-estimate')).toContainText('read phrase by phrase');
+      await expect(page.getByTestId('podcast-estimate')).not.toContainText('to explain');
+    } finally {
+      await page.request.delete(apiUrl('/api/settings/podcastMode'));
+    }
+  });
+
   test('a library with no books points to the import', async ({ page }) => {
     await mockPodcasts(page);
     await page.route(

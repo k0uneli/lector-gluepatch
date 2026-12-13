@@ -575,7 +575,7 @@ function getDb(): Database {
       -- JSON string[] of folded words already explained in earlier paragraphs.
       explained TEXT NOT NULL DEFAULT '[]',
       engine TEXT NOT NULL,
-      -- 'original' or 'simple', from the podcastMode setting when the episode was queued.
+      -- 'original', 'simple' or 'phrase', from the podcastMode setting when the episode was queued.
       mode TEXT NOT NULL DEFAULT 'original',
       status TEXT NOT NULL,
       error TEXT,

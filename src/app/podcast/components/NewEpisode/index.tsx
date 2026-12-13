@@ -255,6 +255,11 @@ export default function NewEpisode({
                 {estimate.sentences} {estimate.sentences === 1 ? 'sentence' : 'sentences'} read,
                 translated and read again,
               </>
+            ) : estimate.mode === 'phrase' ? (
+              <>
+                {estimate.sentences} {estimate.sentences === 1 ? 'sentence' : 'sentences'} read
+                phrase by phrase,
+              </>
             ) : (
               <>
                 {estimate.unknownWords} {estimate.unknownWords === 1 ? 'word' : 'words'} to explain,

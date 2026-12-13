@@ -2620,6 +2620,8 @@ const SETTING_KEYS = [
   'podcastElevenVoices',
   'podcastSlowTempo',
   'podcastExplainBelow',
+  'podcastMode',
+  'podcastPhraseWords',
 ];
 
 const settingsOps: Record<string, OperationDoc> = {

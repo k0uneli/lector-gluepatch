@@ -23,6 +23,8 @@ const TEST_KEYS = [
   'podcastEngine',
   'podcastGoogleVoice',
   'podcastElevenVoices',
+  'podcastMode',
+  'podcastPhraseWords',
   'podcastSlowTempo',
   'podcastExplainBelow',
 ];
@@ -172,6 +174,17 @@ describe('settings write validation (#233)', () => {
     expect((await putKey('podcastGoogleVoice', 'Charon')).status).toBe(200);
     expect((await putKey('podcastGoogleVoice', 'x'.repeat(40))).status).toBe(400);
     expect(storedValue('podcastSlowTempo')).toBe(JSON.stringify(0.8));
+  });
+
+  test('phrase mode and its phrase size', async () => {
+    expect((await putKey('podcastMode', 'phrase')).status).toBe(200);
+    expect((await putKey('podcastPhraseWords', 2)).status).toBe(200);
+    expect((await putKey('podcastPhraseWords', 8)).status).toBe(200);
+    expect(storedValue('podcastPhraseWords')).toBe('8');
+    expect((await putKey('podcastPhraseWords', 1)).status).toBe(400);
+    expect((await putKey('podcastPhraseWords', 9)).status).toBe(400);
+    expect((await putKey('podcastPhraseWords', 3.5)).status).toBe(400);
+    expect((await putKey('podcastPhraseWords', '4')).status).toBe(400);
   });
 
   test('ElevenLabs voices map language codes to voice IDs', async () => {

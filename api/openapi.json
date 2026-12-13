@@ -9124,7 +9124,9 @@
                     "podcastGoogleVoice",
                     "podcastElevenVoices",
                     "podcastSlowTempo",
-                    "podcastExplainBelow"
+                    "podcastExplainBelow",
+                    "podcastMode",
+                    "podcastPhraseWords"
                   ]
                 }
               }

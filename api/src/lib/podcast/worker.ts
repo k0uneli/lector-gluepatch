@@ -22,6 +22,7 @@ import {
 import { createPodcastVoice, PodcastLimitError, type PodcastVoice } from './engines';
 import {
   assembleParagraph,
+  assemblePhraseParagraph,
   assembleSimpleParagraph,
   describeEntry,
   describeSource,
@@ -29,11 +30,14 @@ import {
   episodeIntro,
   isTargetLine,
   knownForPodcast,
+  phraseEpisodeIntro,
   planSentences,
   simpleEpisodeIntro,
   UnknownWordFinder,
   writeParagraphScript,
+  writePhrases,
   writeSentenceTranslations,
+  type Phrase,
   type ScriptLine,
   type ParagraphScript,
   type ScriptRequest,
@@ -52,11 +56,15 @@ export type TranslationsRequest = Omit<ScriptRequest, 'sentences'> & {
   sentences: readonly string[];
 };
 
+export type PhrasesRequest = TranslationsRequest & { phraseWords: number };
+
 export interface PodcastWorkerDeps {
   settings(userId: string): PodcastSettings;
   writeNotes(userId: string, request: NotesRequest): Promise<ParagraphScript>;
   /** Simple mode: one English translation per sentence. */
   writeTranslations(userId: string, request: TranslationsRequest): Promise<(string | null)[]>;
+  /** Phrase mode: each sentence's phrases with their translations; null where they did not match. */
+  writePhrases(userId: string, request: PhrasesRequest): Promise<(Phrase[] | null)[]>;
   voice(
     userId: string,
     engine: PodcastEngineId,
@@ -88,6 +96,8 @@ export const defaultWorkerDeps: PodcastWorkerDeps = {
     withMeteredProvider(userId, (provider) => writeParagraphScript(provider, request)),
   writeTranslations: (userId, request) =>
     withMeteredProvider(userId, (provider) => writeSentenceTranslations(provider, request)),
+  writePhrases: (userId, request) =>
+    withMeteredProvider(userId, (provider) => writePhrases(provider, request)),
   voice: (userId, engine, settings, pack) => createPodcastVoice(userId, engine, settings, pack),
   describe: (userId, word, language) => describeEntry(lookupWord(userId, word, language)),
   finder: (known, pack) => new UnknownWordFinder(known, pack),
@@ -162,6 +172,8 @@ async function scriptParagraph(
 ): Promise<{ lines: ScriptLine[]; explained: string[] }> {
   if (episode.mode === 'simple')
     return scriptSimpleParagraph(episode, paragraphs, index, pack, deps);
+  if (episode.mode === 'phrase')
+    return scriptPhraseParagraph(episode, paragraphs, index, pack, settings, deps);
   const known = db
     .prepare('SELECT word, state FROM knownWords WHERE userId = ? AND language = ?')
     .all(episode.userId, episode.language) as KnownWord[];
@@ -248,6 +260,53 @@ async function scriptSimpleParagraph(
         sentences,
         translations,
         intro: index === 0 && c === 0 ? simpleEpisodeIntro(introOptions(episode, pack)) : undefined,
+        outro:
+          index === paragraphs.length - 1 && c === chunks.length - 1 ? EPISODE_OUTRO : undefined,
+      }),
+    );
+  }
+  return { lines, explained: parseList(episode.explained) };
+}
+
+/**
+ * Phrase mode: each phrase, its English translation, then the phrase again. A
+ * sentence whose phrases did not match its text is read whole, twice.
+ */
+async function scriptPhraseParagraph(
+  episode: PodcastEpisodeRow,
+  paragraphs: readonly string[],
+  index: number,
+  pack: LanguageConfig,
+  settings: PodcastSettings,
+  deps: PodcastWorkerDeps,
+): Promise<{ lines: ScriptLine[]; explained: string[] }> {
+  const chunks = chunkSentences(paragraphSentences(paragraphs[index], pack));
+  const source = describeSource({
+    sourceTitle: episode.sourceTitle,
+    bookTitle: episode.bookTitle,
+    author: showAuthor(episode),
+  });
+  const lines: ScriptLine[] = [];
+  let previous = index > 0 ? paragraphs[index - 1] : null;
+  for (let c = 0; c < chunks.length; c++) {
+    const sentences = chunks[c];
+    const split = await deps.writePhrases(episode.userId, {
+      languageName: pack.name,
+      source,
+      sentences,
+      previous,
+      phraseWords: settings.phraseWords,
+    });
+    if (split.every((phrases) => phrases === null)) {
+      throw new Error('The model returned no phrases that match the text');
+    }
+    previous = sentences.join(' ');
+    lines.push(
+      ...assemblePhraseParagraph({
+        sentences: sentences.map(
+          (sentence, i) => split[i] ?? [{ text: sentence, translation: null }],
+        ),
+        intro: index === 0 && c === 0 ? phraseEpisodeIntro(introOptions(episode, pack)) : undefined,
         outro:
           index === paragraphs.length - 1 && c === chunks.length - 1 ? EPISODE_OUTRO : undefined,
       }),
