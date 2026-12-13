@@ -473,16 +473,51 @@ export function episodeIntro(opts: {
   return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence slowly and explain it. At the end of each paragraph you hear the whole paragraph again, then its English translation.`;
 }
 
-export function simpleEpisodeIntro(opts: Parameters<typeof episodeIntro>[0]): string {
+type SimpleIntroOptions = Parameters<typeof episodeIntro>[0] & { recap?: boolean };
+
+const RECAP_INTRO =
+  ' At the end of each paragraph you hear the whole paragraph again, then its English translation.';
+
+export function simpleEpisodeIntro(opts: SimpleIntroOptions): string {
   const book = opts.bookTitle ? `, from ${spokenTitle(opts.bookTitle, opts.pack)}` : '';
   const range = opts.wholeChapter ? '' : `, paragraphs ${opts.paraFrom} to ${opts.paraTo}`;
-  return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence, then its English translation, then the sentence again.`;
+  const recap = opts.recap ? RECAP_INTRO : '';
+  return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence, then its English translation, then the sentence again.${recap}`;
 }
 
-export function phraseEpisodeIntro(opts: Parameters<typeof episodeIntro>[0]): string {
+export function phraseEpisodeIntro(opts: SimpleIntroOptions): string {
   const book = opts.bookTitle ? `, from ${spokenTitle(opts.bookTitle, opts.pack)}` : '';
   const range = opts.wholeChapter ? '' : `, paragraphs ${opts.paraFrom} to ${opts.paraTo}`;
-  return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence a few words at a time: each phrase, then its English translation, then the phrase again.`;
+  const recap = opts.recap ? RECAP_INTRO : '';
+  return `Welcome. In this episode we read ${spokenTitle(opts.sourceTitle, opts.pack)}${book}${range}. I read each sentence a few words at a time: each phrase, then its English translation, then the phrase again.${recap}`;
+}
+
+/**
+ * Whether a simple- or phrase-mode paragraph ends with a recap. Simple mode
+ * skips a one-sentence paragraph, which it has already read whole.
+ */
+export function wantsParagraphRecap(
+  mode: string,
+  enabled: boolean,
+  sentenceCount: number,
+): boolean {
+  if (!enabled) return false;
+  return mode === 'phrase' || (mode === 'simple' && sentenceCount > 1);
+}
+
+/** The whole paragraph at normal speed, then its English translation where there is one. */
+export function assembleParagraphRecap(opts: {
+  sentences: readonly string[];
+  translations: readonly (string | null)[];
+}): ScriptLine[] {
+  const lines: ScriptLine[] = [{ kind: 'heading', text: 'Now the whole paragraph.' }];
+  for (const sentence of opts.sentences) lines.push({ kind: 'read', text: sentence });
+  const english = opts.translations.filter((t): t is string => !!t).join(' ');
+  if (english) {
+    lines.push({ kind: 'heading', text: 'In English.' });
+    lines.push({ kind: 'translation', text: english });
+  }
+  return lines;
 }
 
 export const EPISODE_OUTRO = 'That is the end of this episode. Thank you for listening.';
@@ -531,7 +566,6 @@ export function assembleSimpleParagraph(opts: {
   sentences: readonly string[];
   translations: readonly (string | null)[];
   intro?: string;
-  outro?: string;
 }): ScriptLine[] {
   const lines: ScriptLine[] = [];
   if (opts.intro) lines.push({ kind: 'intro', text: opts.intro });
@@ -541,7 +575,6 @@ export function assembleSimpleParagraph(opts: {
     if (translation) lines.push({ kind: 'translation', text: translation });
     lines.push({ kind: 'repeat', text: sentence });
   });
-  if (opts.outro) lines.push({ kind: 'outro', text: opts.outro });
   return lines;
 }
 
@@ -549,7 +582,6 @@ export function assembleSimpleParagraph(opts: {
 export function assemblePhraseParagraph(opts: {
   sentences: readonly (readonly Phrase[])[];
   intro?: string;
-  outro?: string;
 }): ScriptLine[] {
   const lines: ScriptLine[] = [];
   if (opts.intro) lines.push({ kind: 'intro', text: opts.intro });
@@ -560,6 +592,5 @@ export function assemblePhraseParagraph(opts: {
       lines.push({ kind: 'repeat', text: phrase.text });
     }
   }
-  if (opts.outro) lines.push({ kind: 'outro', text: opts.outro });
   return lines;
 }

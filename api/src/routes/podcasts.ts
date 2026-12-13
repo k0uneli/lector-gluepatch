@@ -7,7 +7,7 @@ import { config, type LectorMode } from '../lib/config';
 import { planLimitResponse } from '../lib/entitlements';
 import { getLanguageConfig, type LanguageConfig } from '../lib/languages';
 import { createPodcastVoice } from '../lib/podcast/engines';
-import { knownForPodcast, UnknownWordFinder } from '../lib/podcast/script';
+import { knownForPodcast, UnknownWordFinder, wantsParagraphRecap } from '../lib/podcast/script';
 import {
   defaultEngine,
   engineStatuses,
@@ -191,6 +191,10 @@ function estimate(userId: string, pack: LanguageConfig, range: SourceRange) {
     if (settings.mode === 'simple' || settings.mode === 'phrase') {
       // Read twice, plus an English translation of about the same length.
       for (const sentence of parts) characters += sentence.length * 3;
+      if (wantsParagraphRecap(settings.mode, settings.paragraphRecap, parts.length)) {
+        // Read whole once more, plus its English.
+        for (const sentence of parts) characters += sentence.length * 2;
+      }
       continue;
     }
     characters += CHARS_PER_PARAGRAPH;

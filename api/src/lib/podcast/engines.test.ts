@@ -23,6 +23,7 @@ const settings: PodcastSettings = {
   explainBelow: 'level3',
   mode: 'original',
   phraseWords: 4,
+  paragraphRecap: false,
 };
 
 interface Call {

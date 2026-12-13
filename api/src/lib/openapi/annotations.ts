@@ -2622,6 +2622,7 @@ const SETTING_KEYS = [
   'podcastExplainBelow',
   'podcastMode',
   'podcastPhraseWords',
+  'podcastRecap',
 ];
 
 const settingsOps: Record<string, OperationDoc> = {

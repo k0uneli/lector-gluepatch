@@ -25,6 +25,7 @@ const TEST_KEYS = [
   'podcastElevenVoices',
   'podcastMode',
   'podcastPhraseWords',
+  'podcastRecap',
   'podcastSlowTempo',
   'podcastExplainBelow',
 ];
@@ -185,6 +186,14 @@ describe('settings write validation (#233)', () => {
     expect((await putKey('podcastPhraseWords', 9)).status).toBe(400);
     expect((await putKey('podcastPhraseWords', 3.5)).status).toBe(400);
     expect((await putKey('podcastPhraseWords', '4')).status).toBe(400);
+  });
+
+  test('the paragraph recap switch takes true or false only', async () => {
+    expect((await putKey('podcastRecap', true)).status).toBe(200);
+    expect(storedValue('podcastRecap')).toBe('true');
+    expect((await putKey('podcastRecap', false)).status).toBe(200);
+    expect((await putKey('podcastRecap', 'true')).status).toBe(400);
+    expect((await putKey('podcastRecap', 1)).status).toBe(400);
   });
 
   test('ElevenLabs voices map language codes to voice IDs', async () => {

@@ -22,6 +22,7 @@ import {
 import { createPodcastVoice, PodcastLimitError, type PodcastVoice } from './engines';
 import {
   assembleParagraph,
+  assembleParagraphRecap,
   assemblePhraseParagraph,
   assembleSimpleParagraph,
   describeEntry,
@@ -35,6 +36,7 @@ import {
   simpleEpisodeIntro,
   UnknownWordFinder,
   writeParagraphScript,
+  wantsParagraphRecap,
   writePhrases,
   writeSentenceTranslations,
   type Phrase,
@@ -171,7 +173,7 @@ async function scriptParagraph(
   deps: PodcastWorkerDeps,
 ): Promise<{ lines: ScriptLine[]; explained: string[] }> {
   if (episode.mode === 'simple')
-    return scriptSimpleParagraph(episode, paragraphs, index, pack, deps);
+    return scriptSimpleParagraph(episode, paragraphs, index, pack, settings, deps);
   if (episode.mode === 'phrase')
     return scriptPhraseParagraph(episode, paragraphs, index, pack, settings, deps);
   const known = db
@@ -233,15 +235,19 @@ async function scriptSimpleParagraph(
   paragraphs: readonly string[],
   index: number,
   pack: LanguageConfig,
+  settings: PodcastSettings,
   deps: PodcastWorkerDeps,
 ): Promise<{ lines: ScriptLine[]; explained: string[] }> {
-  const chunks = chunkSentences(paragraphSentences(paragraphs[index], pack));
+  const all = paragraphSentences(paragraphs[index], pack);
+  const chunks = chunkSentences(all);
+  const recap = wantsParagraphRecap(episode.mode, settings.paragraphRecap, all.length);
   const source = describeSource({
     sourceTitle: episode.sourceTitle,
     bookTitle: episode.bookTitle,
     author: showAuthor(episode),
   });
   const lines: ScriptLine[] = [];
+  const english: (string | null)[] = [];
   let previous = index > 0 ? paragraphs[index - 1] : null;
   for (let c = 0; c < chunks.length; c++) {
     const sentences = chunks[c];
@@ -255,16 +261,20 @@ async function scriptSimpleParagraph(
       throw new Error('The model returned no translations');
     }
     previous = sentences.join(' ');
+    english.push(...translations);
     lines.push(
       ...assembleSimpleParagraph({
         sentences,
         translations,
-        intro: index === 0 && c === 0 ? simpleEpisodeIntro(introOptions(episode, pack)) : undefined,
-        outro:
-          index === paragraphs.length - 1 && c === chunks.length - 1 ? EPISODE_OUTRO : undefined,
+        intro:
+          index === 0 && c === 0
+            ? simpleEpisodeIntro({ ...introOptions(episode, pack), recap: settings.paragraphRecap })
+            : undefined,
       }),
     );
   }
+  if (recap) lines.push(...assembleParagraphRecap({ sentences: all, translations: english }));
+  if (index === paragraphs.length - 1) lines.push({ kind: 'outro', text: EPISODE_OUTRO });
   return { lines, explained: parseList(episode.explained) };
 }
 
@@ -280,38 +290,43 @@ async function scriptPhraseParagraph(
   settings: PodcastSettings,
   deps: PodcastWorkerDeps,
 ): Promise<{ lines: ScriptLine[]; explained: string[] }> {
-  const chunks = chunkSentences(paragraphSentences(paragraphs[index], pack));
+  const all = paragraphSentences(paragraphs[index], pack);
+  const chunks = chunkSentences(all);
+  const recap = wantsParagraphRecap(episode.mode, settings.paragraphRecap, all.length);
   const source = describeSource({
     sourceTitle: episode.sourceTitle,
     bookTitle: episode.bookTitle,
     author: showAuthor(episode),
   });
   const lines: ScriptLine[] = [];
+  const english: (string | null)[] = [];
   let previous = index > 0 ? paragraphs[index - 1] : null;
   for (let c = 0; c < chunks.length; c++) {
     const sentences = chunks[c];
+    const request = { languageName: pack.name, source, sentences, previous };
     const split = await deps.writePhrases(episode.userId, {
-      languageName: pack.name,
-      source,
-      sentences,
-      previous,
+      ...request,
       phraseWords: settings.phraseWords,
     });
     if (split.every((phrases) => phrases === null)) {
       throw new Error('The model returned no phrases that match the text');
     }
+    if (recap) english.push(...(await deps.writeTranslations(episode.userId, request)));
     previous = sentences.join(' ');
     lines.push(
       ...assemblePhraseParagraph({
         sentences: sentences.map(
           (sentence, i) => split[i] ?? [{ text: sentence, translation: null }],
         ),
-        intro: index === 0 && c === 0 ? phraseEpisodeIntro(introOptions(episode, pack)) : undefined,
-        outro:
-          index === paragraphs.length - 1 && c === chunks.length - 1 ? EPISODE_OUTRO : undefined,
+        intro:
+          index === 0 && c === 0
+            ? phraseEpisodeIntro({ ...introOptions(episode, pack), recap: settings.paragraphRecap })
+            : undefined,
       }),
     );
   }
+  if (recap) lines.push(...assembleParagraphRecap({ sentences: all, translations: english }));
+  if (index === paragraphs.length - 1) lines.push({ kind: 'outro', text: EPISODE_OUTRO });
   return { lines, explained: parseList(episode.explained) };
 }
 

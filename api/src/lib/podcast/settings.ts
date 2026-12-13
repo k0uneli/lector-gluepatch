@@ -43,6 +43,8 @@ export interface PodcastSettings {
   mode: PodcastMode;
   /** Phrase mode: the rough number of words in each phrase. */
   phraseWords: number;
+  /** Simple and phrase modes: end each paragraph with a whole reading and its English. */
+  paragraphRecap: boolean;
 }
 
 function readSetting(userId: string, key: string): unknown {
@@ -111,6 +113,7 @@ export function readPodcastSettings(userId: string): PodcastSettings {
       phraseWords <= PODCAST_MAX_PHRASE_WORDS
         ? phraseWords
         : DEFAULT_PHRASE_WORDS,
+    paragraphRecap: readSetting(userId, 'podcastRecap') === true,
   };
 }
 

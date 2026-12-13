@@ -175,6 +175,27 @@ describe('POST /api/podcasts/estimate', () => {
     });
     expect(body.minutes).toBeGreaterThanOrEqual(1);
   });
+
+  test('counts the paragraph recap where simple mode reads one', async () => {
+    const characters = async () => {
+      const response = await req(app, 'POST', '/estimate', {
+        lessonId: 'chapter-1',
+        from: 1,
+        to: 2,
+      });
+      return ((await response.json()) as { characters: number }).characters;
+    };
+    const set = db.prepare('INSERT OR REPLACE INTO settings (userId, key, value) VALUES (?, ?, ?)');
+    set.run(USER, 'podcastMode', JSON.stringify('simple'));
+    const plain = await characters();
+    set.run(USER, 'podcastRecap', 'true');
+    const recap = await characters();
+    db.prepare(
+      "DELETE FROM settings WHERE userId = ? AND key IN ('podcastMode', 'podcastRecap')",
+    ).run(USER);
+    // Only the two-sentence paragraph gets one: both its sentences again, and their English.
+    expect(recap - plain).toBe(('Кот видит дом.'.length + 'Дом большой.'.length) * 2);
+  });
 });
 
 describe('POST /api/podcasts', () => {

@@ -70,6 +70,7 @@ const SETTING_VALUE_BYTE_LIMITS: Record<string, number> = {
   podcastExplainBelow: Buffer.byteLength(JSON.stringify('level3'), 'utf8'),
   podcastMode: Buffer.byteLength(JSON.stringify('original'), 'utf8'),
   podcastPhraseWords: String(PODCAST_MAX_PHRASE_WORDS).length,
+  podcastRecap: 'false'.length,
 };
 
 export function settingValueByteLimit(key: string): number {
@@ -123,6 +124,8 @@ export const KNOWN_SETTING_KEYS = new Set([
   // 'phrase' does the same for each phrase of about podcastPhraseWords words.
   'podcastMode',
   'podcastPhraseWords',
+  // Simple and phrase modes: also read each whole paragraph, then its English.
+  'podcastRecap',
   // Legacy provider keys — no longer written by the UI, but db.ts boot
   // migrations still read them and older DBs/CLI flows may round-trip them.
   'ollamaModel',
@@ -269,6 +272,9 @@ export function validateSettingWrite(key: string, value: unknown): string | null
     ) {
       return `podcastPhraseWords must be a whole number from ${PODCAST_MIN_PHRASE_WORDS} to ${PODCAST_MAX_PHRASE_WORDS}`;
     }
+  }
+  if (key === 'podcastRecap' && value !== null && typeof value !== 'boolean') {
+    return 'podcastRecap must be true or false';
   }
   if (URL_SETTING_KEYS.has(key) && value !== '' && value !== null) {
     if (typeof value !== 'string') return `${key} must be a string URL`;

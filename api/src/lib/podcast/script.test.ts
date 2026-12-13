@@ -6,6 +6,7 @@ import {
   alignPhrases,
   assembleParagraph,
   assemblePhraseParagraph,
+  assembleParagraphRecap,
   assembleSimpleParagraph,
   buildScriptPrompt,
   buildPhraseScriptPrompt,
@@ -20,6 +21,7 @@ import {
   parseTranslation,
   planSentences,
   UnknownWordFinder,
+  wantsParagraphRecap,
 } from './script';
 
 const ru = getLanguageConfig('ru');
@@ -332,6 +334,33 @@ describe('simple mode', () => {
     ]);
   });
 
+  test('assembleParagraphRecap reads the paragraph whole, then its English', () => {
+    expect(
+      assembleParagraphRecap({
+        sentences: ['Кот спит.', 'Кот ест.'],
+        translations: ['The cat sleeps.', null],
+      }),
+    ).toEqual([
+      { kind: 'heading', text: 'Now the whole paragraph.' },
+      { kind: 'read', text: 'Кот спит.' },
+      { kind: 'read', text: 'Кот ест.' },
+      { kind: 'heading', text: 'In English.' },
+      { kind: 'translation', text: 'The cat sleeps.' },
+    ]);
+    expect(assembleParagraphRecap({ sentences: ['Кот спит.'], translations: [null] })).toEqual([
+      { kind: 'heading', text: 'Now the whole paragraph.' },
+      { kind: 'read', text: 'Кот спит.' },
+    ]);
+  });
+
+  test('wantsParagraphRecap: simple mode skips one sentence, original mode never recaps', () => {
+    expect(wantsParagraphRecap('simple', true, 2)).toBe(true);
+    expect(wantsParagraphRecap('simple', true, 1)).toBe(false);
+    expect(wantsParagraphRecap('phrase', true, 1)).toBe(true);
+    expect(wantsParagraphRecap('phrase', false, 3)).toBe(false);
+    expect(wantsParagraphRecap('original', true, 3)).toBe(false);
+  });
+
   test('buildSimpleScriptPrompt numbers the sentences and asks for JSON', () => {
     const prompt = buildSimpleScriptPrompt({
       languageName: 'Russian',
@@ -427,7 +456,6 @@ describe('phrase mode', () => {
           ],
         ],
         intro: 'Welcome.',
-        outro: 'Bye.',
       }),
     ).toEqual([
       { kind: 'intro', text: 'Welcome.' },
@@ -436,7 +464,6 @@ describe('phrase mode', () => {
       { kind: 'repeat', text: 'Старый кот,' },
       { kind: 'slow', text: 'спит.' },
       { kind: 'repeat', text: 'спит.' },
-      { kind: 'outro', text: 'Bye.' },
     ]);
   });
 

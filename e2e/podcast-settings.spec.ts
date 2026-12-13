@@ -147,10 +147,12 @@ test.describe('Podcast settings: original, simple or phrase mode', () => {
   test.beforeEach(async ({ page }) => {
     await page.request.delete(apiUrl('/api/settings/podcastMode')).catch(() => {});
     await page.request.delete(apiUrl('/api/settings/podcastPhraseWords')).catch(() => {});
+    await page.request.delete(apiUrl('/api/settings/podcastRecap')).catch(() => {});
   });
   test.afterEach(async ({ page }) => {
     await page.request.delete(apiUrl('/api/settings/podcastMode')).catch(() => {});
     await page.request.delete(apiUrl('/api/settings/podcastPhraseWords')).catch(() => {});
+    await page.request.delete(apiUrl('/api/settings/podcastRecap')).catch(() => {});
   });
 
   test('switches to simple mode, hides the word options, and keeps the choice', async ({
@@ -222,6 +224,45 @@ test.describe('Podcast settings: original, simple or phrase mode', () => {
 
     await page.getByTestId('podcast-mode-simple').click();
     await expect(page.getByTestId('podcast-phrase-words-slider')).toHaveCount(0);
+  });
+
+  test('the paragraph recap switch shows in simple and phrase mode and keeps its state', async ({
+    page,
+  }) => {
+    await mockOverview(page);
+    await page.goto('/settings');
+    await expect(page.getByTestId('podcast-settings')).toBeVisible();
+    await expect(page.getByTestId('podcast-recap')).toHaveCount(0);
+
+    await page.getByTestId('podcast-mode-simple').click();
+    const recap = page.getByRole('switch', { name: 'Read each paragraph whole at the end' });
+    await expect(recap).not.toBeChecked();
+    await recap.click();
+    await expect(recap).toBeChecked();
+    await expect
+      .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastRecap'))).json())
+      .toBe(true);
+
+    await page.reload();
+    await expect(recap).toBeChecked();
+    await page.getByTestId('podcast-mode-phrase').click();
+    await expect(recap).toBeChecked();
+    await recap.click();
+    await expect
+      .poll(async () => (await page.request.get(apiUrl('/api/settings/podcastRecap'))).json())
+      .toBe(false);
+
+    await page.getByTestId('podcast-mode-original').click();
+    await expect(page.getByTestId('podcast-recap')).toHaveCount(0);
+  });
+
+  test('the API refuses a recap value that is not true or false', async ({ page }) => {
+    for (const value of ['true', 1]) {
+      const res = await page.request.put(apiUrl('/api/settings/podcastRecap'), {
+        data: { value },
+      });
+      expect(res.status()).toBe(400);
+    }
   });
 
   test('the API refuses a phrase size out of range', async ({ page }) => {

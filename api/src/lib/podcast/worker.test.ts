@@ -36,6 +36,7 @@ const settings: PodcastSettings = {
   explainBelow: 'level3',
   mode: 'original',
   phraseWords: 3,
+  paragraphRecap: false,
 };
 
 const toolkit: AudioToolkit = {
@@ -367,6 +368,90 @@ describe('processNextParagraph in simple mode', () => {
       state: 'retrying',
       error: 'The model returned no translations',
     });
+  });
+});
+
+describe('processNextParagraph with the paragraph recap on', () => {
+  const recapDeps: PodcastWorkerDeps = {
+    ...deps,
+    settings: () => ({ ...settings, paragraphRecap: true }),
+  };
+
+  test('simple mode ends a paragraph of several sentences with it whole, then its English', async () => {
+    const queued = queueEpisode(PARAGRAPHS, 'simple');
+    await processNextParagraph(recapDeps);
+    const first = segments(queued.lessonId);
+    expect(first[0].text).toContain('you hear the whole paragraph again');
+    expect(first.slice(-5).map((s) => [s.lang, s.text])).toEqual([
+      ['en', 'Now the whole paragraph.'],
+      [null, 'Кот видит дом.'],
+      [null, 'Дом большой.'],
+      ['en', 'In English.'],
+      ['en', 'EN Кот видит дом. EN Дом большой.'],
+    ]);
+    expect(translationRequests).toHaveLength(1);
+
+    await processNextParagraph(recapDeps);
+    expect(
+      segments(queued.lessonId)
+        .slice(first.length)
+        .map((s) => s.text),
+    ).toEqual([
+      'Кот спит.',
+      'EN Кот спит.',
+      'Кот спит.',
+      'That is the end of this episode. Thank you for listening.',
+    ]);
+  });
+
+  test('simple mode recaps a chunked paragraph once, after its last chunk', async () => {
+    const long = ['Раз.', 'Два.', 'Три.', 'Четыре.'];
+    const queued = queueEpisode([long.join(' ')], 'simple');
+    await processNextParagraph(recapDeps);
+    const texts = segments(queued.lessonId).map((s) => s.text);
+    expect(translationRequests).toHaveLength(2);
+    expect(texts.filter((t) => t === 'Now the whole paragraph.')).toHaveLength(1);
+    expect(texts.slice(-8)).toEqual([
+      'Now the whole paragraph.',
+      ...long,
+      'In English.',
+      long.map((sentence) => `EN ${sentence}`).join(' '),
+      'That is the end of this episode. Thank you for listening.',
+    ]);
+  });
+
+  test('phrase mode recaps every paragraph with a translation of its sentences', async () => {
+    const queued = queueEpisode(PARAGRAPHS, 'phrase');
+    await processNextParagraph(recapDeps);
+    await processNextParagraph(recapDeps);
+    const texts = segments(queued.lessonId).map((s) => s.text);
+    expect(translationRequests.map((r) => r.sentences)).toEqual([
+      ['Кот видит дом.', 'Дом большой.'],
+      ['Кот спит.'],
+    ]);
+    expect(translationRequests[1].previous).toBe(PARAGRAPHS[0]);
+    expect(texts.slice(-5)).toEqual([
+      'Now the whole paragraph.',
+      'Кот спит.',
+      'In English.',
+      'EN Кот спит.',
+      'That is the end of this episode. Thank you for listening.',
+    ]);
+  });
+
+  test('phrase mode reads the recap without English when no translation came back', async () => {
+    const queued = queueEpisode(['Кот спит.'], 'phrase');
+    writeTranslations = async (_userId, request) => request.sentences.map(() => null);
+    await processNextParagraph(recapDeps);
+    expect(
+      segments(queued.lessonId)
+        .map((s) => s.text)
+        .slice(-3),
+    ).toEqual([
+      'Now the whole paragraph.',
+      'Кот спит.',
+      'That is the end of this episode. Thank you for listening.',
+    ]);
   });
 });
 

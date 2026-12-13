@@ -9126,7 +9126,8 @@
                     "podcastSlowTempo",
                     "podcastExplainBelow",
                     "podcastMode",
-                    "podcastPhraseWords"
+                    "podcastPhraseWords",
+                    "podcastRecap"
                   ]
                 }
               }

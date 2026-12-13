@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { LoaderCircle, Play } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
+import { Switch } from '@/components/ui/switch';
 import { lectorMode } from '@/lib/api-base';
 import { getAllSettings, setSetting } from '@/lib/data-layer';
 import { LANGUAGES } from '@/lib/languages';
@@ -109,6 +110,7 @@ export default function PodcastSettings() {
   const [mode, setMode] = useState<PodcastMode>('original');
   const [phraseWords, setPhraseWords] = useState(DEFAULT_PHRASE_WORDS);
   const phraseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [recap, setRecap] = useState(false);
   const [testing, setTesting] = useState<PodcastEngineId | null>(null);
   const tempoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -128,6 +130,7 @@ export default function PodcastSettings() {
       if (MODE_OPTIONS.some((option) => option.value === settings.podcastMode)) {
         setMode(settings.podcastMode as PodcastMode);
       }
+      setRecap(settings.podcastRecap === true);
       if (typeof settings.podcastPhraseWords === 'number') {
         setPhraseWords(settings.podcastPhraseWords);
       }
@@ -227,6 +230,31 @@ export default function PodcastSettings() {
           episodes.
         </p>
       </div>
+
+      {mode !== 'original' && (
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <label htmlFor="podcast-recap" className="text-sm font-medium text-foreground">
+              Read each paragraph whole at the end
+            </label>
+            <p className="text-xs text-muted-foreground">
+              After the last sentence of a paragraph, the whole paragraph is read at normal speed,
+              then its English translation.
+              {mode === 'simple' && ' A paragraph of one sentence is not read again.'} Changes apply
+              to new paragraphs.
+            </p>
+          </div>
+          <Switch
+            id="podcast-recap"
+            checked={recap}
+            onCheckedChange={(checked) => {
+              setRecap(checked);
+              save('podcastRecap', checked);
+            }}
+            data-testid="podcast-recap"
+          />
+        </div>
+      )}
 
       <div className="space-y-3">
         <p className="text-sm font-medium text-foreground">Voice engine</p>
