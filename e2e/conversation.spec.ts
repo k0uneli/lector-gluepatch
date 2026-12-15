@@ -17,8 +17,9 @@ import {
  * Covers:
  *   - Happy path: nav link, a topic, the opening reply, a typed turn, English
  *   - Words in both kinds of bubble open the definition drawer
- *   - Two spoken turns in a row, each uploaded with its recording; a reply's
- *     audio that arrives after the microphone started never plays
+ *   - Two spoken turns in a row, each uploaded with its recording and each
+ *     reply read aloud; a reply's audio that arrives after the microphone
+ *     started never plays
  *   - Press-to-stop mode and the two-minute stream
  *   - Saved conversations: list, reopen, back, delete
  *   - The stitched recording: build, update when stale, delete
@@ -415,6 +416,7 @@ test.describe('Conversation', () => {
         { text: 'Goed dankie', hasAudio: true, newPercent: '3' },
         { text: 'Ek eet brood', hasAudio: true, newPercent: '3' },
       ]);
+      await expect.poll(() => seen.speaks.map((s) => s.text)).toEqual(REPLIES.map((r) => r.text));
       const speechSockets = sockets.filter((url) => url.includes('/api/stt/stream'));
       expect(speechSockets).toHaveLength(2);
       expect(speechSockets.every((url) => url.includes('maxSeconds=120'))).toBe(true);

@@ -56,6 +56,10 @@ import ClickableText from './components/ClickableText';
 import RecordingPanel from './components/RecordingPanel';
 import CorrectionBubble from './components/CorrectionBubble';
 
+/** 10 ms of silence, played inside a tap to unlock the audio element. */
+const SILENCE =
+  'data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
 export default function ConversationPage() {
   return (
     <Suspense>
@@ -91,6 +95,7 @@ function ConversationView() {
   const ankiTransport = useAnkiTransport();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrls = useRef(new Map<string, string>());
+  const audioUnlocked = useRef(false);
   /** Bumped whenever playback should stop, so a reply still loading never starts late. */
   const playToken = useRef(0);
   const endRef = useRef<HTMLDivElement>(null);
@@ -181,29 +186,48 @@ function ConversationView() {
     setPlaying(null);
   }, []);
 
-  /** Plays one source; `load` may take seconds, and a newer stop or play wins. */
-  const playSource = useCallback(async (key: string, load: () => Promise<string>) => {
-    const token = ++playToken.current;
-    audioRef.current?.pause();
-    setPlaying(key);
-    try {
-      const url = await load();
-      if (token !== playToken.current) return;
-      const audio = audioRef.current ?? new Audio();
-      audioRef.current = audio;
-      audio.src = url;
-      audio.onended = () => setPlaying((p) => (p === key ? null : p));
-      await audio.play();
-    } catch (err) {
-      if (token !== playToken.current) return;
-      setPlaying(null);
-      setError(
-        err instanceof ConversationError
-          ? err
-          : new ConversationError('The audio could not be played.'),
-      );
-    }
+  /** Call inside a tap: iOS plays an element after an await only once a tap has played it. */
+  const unlockAudio = useCallback(() => {
+    if (audioUnlocked.current) return;
+    const audio = audioRef.current ?? new Audio();
+    audioRef.current = audio;
+    audio.onended = null;
+    audio.src = SILENCE;
+    audio.play().then(
+      () => {
+        audioUnlocked.current = true;
+      },
+      () => {},
+    );
   }, []);
+
+  /** Plays one source; `load` may take seconds, and a newer stop or play wins. */
+  const playSource = useCallback(
+    async (key: string, load: () => Promise<string>) => {
+      const token = ++playToken.current;
+      audioRef.current?.pause();
+      unlockAudio();
+      setPlaying(key);
+      try {
+        const url = await load();
+        if (token !== playToken.current) return;
+        const audio = audioRef.current ?? new Audio();
+        audioRef.current = audio;
+        audio.src = url;
+        audio.onended = () => setPlaying((p) => (p === key ? null : p));
+        await audio.play();
+      } catch (err) {
+        if (token !== playToken.current) return;
+        setPlaying(null);
+        setError(
+          err instanceof ConversationError
+            ? err
+            : new ConversationError('The audio could not be played.'),
+        );
+      }
+    },
+    [unlockAudio],
+  );
 
   const playReply = useCallback(
     (index: number, text: string) => {
@@ -228,6 +252,7 @@ function ConversationView() {
     setChat((prev) => prev && { ...prev, chat: { ...prev.chat, ...patch } });
 
   const start = async () => {
+    unlockAudio();
     setThinking(true);
     setError(null);
     try {
@@ -246,7 +271,7 @@ function ConversationView() {
 
   const afterReply = (messages: ConversationMessage[]) => {
     const reply = messages.find((m) => m.role === 'assistant');
-    if (reply && autoplay && engine && speech.phase === 'idle') playReply(reply.idx, reply.text);
+    if (reply && autoplay && engine && speech.isIdle()) playReply(reply.idx, reply.text);
   };
 
   const recover = async (id: string, err: unknown) => {
@@ -261,6 +286,7 @@ function ConversationView() {
   const send = async (text: string, recording: Blob | null) => {
     const trimmed = text.trim().slice(0, CONVERSATION_MAX_MESSAGE_LENGTH);
     if (!trimmed || thinking || !chat) return;
+    unlockAudio();
     const id = chat.chat.id;
     const pending: ConversationMessage = {
       idx: -1,
@@ -296,6 +322,7 @@ function ConversationView() {
 
   const retry = async () => {
     if (!chat) return;
+    unlockAudio();
     const id = chat.chat.id;
     setThinking(true);
     setError(null);
@@ -695,6 +722,7 @@ function ConversationView() {
                 levelRef={speech.levelRef}
                 onStart={() => {
                   stopAudio();
+                  unlockAudio();
                   setHeardNothing(false);
                   void speech.start();
                 }}

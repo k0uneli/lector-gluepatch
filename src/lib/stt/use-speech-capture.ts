@@ -103,5 +103,8 @@ export function useSpeechCapture(
     if (phaseRef.current === 'listening') recognitionRef.current?.stop();
   }, []);
 
-  return { phase, transcript, error, start, stop, cancel, levelRef };
+  /** Current even inside `onFinal`, where `phase` is still the last render's. */
+  const isIdle = useCallback(() => phaseRef.current === 'idle', []);
+
+  return { phase, transcript, error, start, stop, cancel, levelRef, isIdle };
 }
