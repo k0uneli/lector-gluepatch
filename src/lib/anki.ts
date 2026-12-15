@@ -6,7 +6,14 @@
 // POST /api/anki, which reaches the Anki at its ANKI_CONNECT_URL env.
 
 import { splitTrailingPunctuation } from './words';
-import { wrapWholeWord, type LanguageConfig } from './languages';
+import {
+  getLanguageConfig,
+  isValidLanguageCode,
+  wrapWholeWord,
+  type LanguageCode,
+  type LanguageConfig,
+} from './languages';
+import { ankiSyncDecksFor } from './anki-decks';
 import { getActivePack } from './data-layer';
 import type { WordState } from '@/types';
 import { apiFetch } from './api-base';
@@ -611,39 +618,108 @@ export function ankiLanguageTag(language: string): string {
   return `lector-${language}`;
 }
 
-async function enabledLanguageCodes(): Promise<string[]> {
+async function enabledLanguageCodes(): Promise<LanguageCode[]> {
   const value = await readSetting('enabledLanguages');
-  const codes = Array.isArray(value) ? value.filter((c): c is string => typeof c === 'string') : [];
+  const codes = Array.isArray(value)
+    ? value.filter((c): c is LanguageCode => typeof c === 'string' && isValidLanguageCode(c))
+    : [];
   return codes.length > 0 ? codes : [getActivePack().code];
+}
+
+/** Anki search for a deck and its subdecks, with the name taken literally. */
+export function ankiDeckQuery(deck: string): string {
+  return `"deck:${deck.replace(/[\\"*_]/g, '\\$&')}"`;
+}
+
+const TRANSLATION_FIELDS = [
+  'Definition',
+  'Meaning',
+  'English (Simplified Translation)',
+  'Word Translation',
+  'English',
+];
+
+function firstFieldText(card: CardInfo, names: string[]): string {
+  for (const name of names) {
+    const text = stripHtml(card.fields[name]?.value || '');
+    if (text) return text;
+  }
+  return '';
+}
+
+/** First headword of a premade deck's field: "бросать/бросить что?" gives "бросать". */
+function headword(text: string): string | null {
+  const word = text.split(/[/,;(（]/)[0].trim();
+  return word && word.length < 50 && word.split(/\s+/).length <= 3 ? word : null;
+}
+
+/** Per-language review totals for the sync toast. */
+export interface AnkiReviewCollection {
+  items: AnkiReviewItem[];
+  cardsByLanguage: Record<string, number>;
 }
 
 /**
  * Read the review state of every card Lector added (tag `lector` or
- * `afrikaans-reader`). Calls only findCards and cardsInfo: the sync never
- * writes to Anki. New cards are left out; they carry no learning signal.
+ * `afrikaans-reader`) and of every card in each language's sync decks.
+ * Calls only findCards and cardsInfo: the sync never writes to Anki.
+ * New cards are left out; they carry no learning signal.
  */
 export async function collectAnkiReviews(): Promise<AnkiReviewItem[]> {
-  const cardIds = await ankiRequest<number[]>('findCards', {
-    query: '(tag:lector OR tag:afrikaans-reader)',
-  });
-  if (cardIds.length === 0) return [];
+  return (await collectAnkiReviewsByLanguage()).items;
+}
 
+export async function collectAnkiReviewsByLanguage(): Promise<AnkiReviewCollection> {
+  const cardIds = new Set(
+    await ankiRequest<number[]>('findCards', {
+      query: '(tag:lector OR tag:afrikaans-reader) -is:new',
+    }),
+  );
+
+  const languages = await enabledLanguageCodes();
   const languageByCard = new Map<number, string>();
-  for (const code of await enabledLanguageCodes()) {
+  // null marks a card whose deck is picked for two languages.
+  const deckLanguageByCard = new Map<number, string | null>();
+  for (const code of languages) {
     const tagged = await ankiRequest<number[]>('findCards', {
       query: `tag:${ankiLanguageTag(code)}`,
     });
     for (const id of tagged) languageByCard.set(id, code);
-  }
 
-  const cardsInfo = await ankiRequest<CardInfo[]>('cardsInfo', { cards: cardIds });
+    for (const deck of ankiSyncDecksFor(getLanguageConfig(code))) {
+      const inDeck = await ankiRequest<number[]>('findCards', {
+        query: `${ankiDeckQuery(deck)} -is:new -tag:${SENTENCE_CARD_TAG}`,
+      });
+      for (const id of inDeck) {
+        cardIds.add(id);
+        const previous = deckLanguageByCard.get(id);
+        deckLanguageByCard.set(id, previous === undefined || previous === code ? code : null);
+      }
+    }
+  }
+  if (cardIds.size === 0) return { items: [], cardsByLanguage: {} };
+
+  const languageFields = [
+    ...new Set(
+      languages.flatMap((code) =>
+        getLanguageConfig(code)
+          .name.split(/\s+/)
+          .filter((word) => word.length >= 4),
+      ),
+    ),
+  ];
+  const cardsInfo = await ankiRequest<CardInfo[]>('cardsInfo', { cards: [...cardIds] });
   const customFields = customFieldNamesByModel(await loadAnkiNoteFormats());
   const items: AnkiReviewItem[] = [];
 
+  const cardsByLanguage: Record<string, number> = {};
   const recordCard = (rawWord: string, card: CardInfo, sentence: string, translation: string) => {
     const word = rawWord.trim();
     if (!word || !ankiCardToState(card.type, card.interval)) return;
-    const lang = languageByCard.get(card.cardId);
+    const lang =
+      languageByCard.get(card.cardId) ?? deckLanguageByCard.get(card.cardId) ?? undefined;
+    const bucket = lang ?? 'unknown';
+    cardsByLanguage[bucket] = (cardsByLanguage[bucket] ?? 0) + 1;
     items.push({
       noteId: card.note,
       word,
@@ -691,6 +767,8 @@ export async function collectAnkiReviews(): Promise<AnkiReviewItem[]> {
       word = boldMatch[1];
     } else if (wordField) {
       word = wordField.replace(/<[^>]*>/g, '').trim();
+    } else if (firstFieldText(card, ['Expression', 'Simplified', ...languageFields])) {
+      word = headword(firstFieldText(card, ['Expression', 'Simplified', ...languageFields]));
     } else if (frontField) {
       const plainText = frontField.replace(/<[^>]*>/g, '').trim();
       if (plainText.length < 50 && !plainText.includes('.')) {
@@ -707,13 +785,14 @@ export async function collectAnkiReviews(): Promise<AnkiReviewItem[]> {
       recordCard(
         word,
         card,
-        extractSentence(frontField, textField),
-        extractTranslation(backField, textField, extraField),
+        extractSentence(frontField, textField) || firstFieldText(card, ['Sentence']),
+        extractTranslation(backField, textField, extraField) ||
+          firstFieldText(card, TRANSLATION_FIELDS),
       );
     }
   }
 
-  return items;
+  return { items, cardsByLanguage };
 }
 
 /** Result of POST /api/anki/sync-states, summed over chunks. */

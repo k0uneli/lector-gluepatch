@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { addFormattedNote, addSentenceCard, collectAnkiReviews, SENTENCE_CARD_TAG } from './anki';
+import {
+  addFormattedNote,
+  addSentenceCard,
+  ankiDeckQuery,
+  collectAnkiReviews,
+  collectAnkiReviewsByLanguage,
+  SENTENCE_CARD_TAG,
+} from './anki';
 import type { AnkiNoteFormats } from './anki-formats';
 
 interface AnkiBody {
@@ -133,6 +140,101 @@ describe('collectAnkiReviews', () => {
     ]);
     expect(items[1]).not.toHaveProperty('lang');
     expect(new Set(calls.map((call) => call.action))).toEqual(new Set(['findCards', 'cardsInfo']));
+  });
+});
+
+describe('collectAnkiReviewsByLanguage with sync decks', () => {
+  function stubDecks(
+    cards: Array<Record<string, unknown> & { cardId: number }>,
+    lectorIds: number[],
+  ) {
+    const queries: string[] = [];
+    const store = new Map<string, string>([
+      ['lector-anki-sync-decks:ru', JSON.stringify(['Russian 3000', 'Shared'])],
+      ['lector-anki-sync-decks:el', JSON.stringify(['Greek(from reading)', 'Shared'])],
+    ]);
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/settings/enabledLanguages')) return Response.json(['ru', 'el']);
+        if (url.includes('/api/settings/')) return Response.json(null);
+        const body = JSON.parse(String(init?.body)) as AnkiBody;
+        if (body.action === 'cardsInfo') {
+          const asked = new Set(body.params?.cards as number[]);
+          return Response.json({ result: cards.filter((c) => asked.has(c.cardId)), error: null });
+        }
+        const query = String(body.params?.query ?? '');
+        queries.push(query);
+        const deck = query.match(/^"deck:(.+?)"/)?.[1];
+        const result = deck
+          ? cards.filter((c) => c.deckName === deck).map((c) => c.cardId)
+          : query.startsWith('(tag:lector')
+            ? lectorIds
+            : [];
+        return Response.json({ result, error: null });
+      }),
+    );
+    return queries;
+  }
+
+  it('reads sync decks, takes the language from the deck, and counts per language', async () => {
+    const queries = stubDecks(
+      [
+        {
+          ...REVIEWED,
+          cardId: 1,
+          deckName: 'Russian 3000',
+          modelName: 'zz Russian frequency deck',
+          fields: {
+            Russian: { value: 'бросать/бросить что?', order: 0 },
+            'English (Simplified Translation)': { value: 'to throw', order: 1 },
+          },
+        },
+        {
+          ...REVIEWED,
+          cardId: 2,
+          deckName: 'Greek(from reading)',
+          modelName: 'vocabsieve-notes-with-url',
+          fields: {
+            Word: { value: 'τελικός', order: 0 },
+            Sentence: { value: 'Στην <b>τελική</b> ευθεία', order: 1 },
+            Definition: { value: 'final', order: 2 },
+          },
+        },
+        {
+          ...REVIEWED,
+          cardId: 3,
+          deckName: 'Shared',
+          modelName: 'Basic',
+          fields: { Front: { value: '<b>дом</b>', order: 0 } },
+        },
+      ],
+      [],
+    );
+
+    const { items, cardsByLanguage } = await collectAnkiReviewsByLanguage();
+    expect(items).toEqual([
+      expect.objectContaining({ word: 'бросать', lang: 'ru', translation: 'to throw' }),
+      expect.objectContaining({
+        word: 'τελικός',
+        lang: 'el',
+        sentence: 'Στην τελική ευθεία',
+        translation: 'final',
+      }),
+      expect.objectContaining({ word: 'дом' }),
+    ]);
+    expect(items[2]).not.toHaveProperty('lang');
+    expect(cardsByLanguage).toEqual({ ru: 1, el: 1, unknown: 1 });
+    expect(queries).toContain('"deck:Russian 3000" -is:new -tag:lector-sentence');
+  });
+
+  it('escapes Anki search characters in a deck name', () => {
+    expect(ankiDeckQuery('My "best"_deck*')).toBe('"deck:My \\"best\\"\\_deck\\*"');
   });
 });
 

@@ -54,6 +54,7 @@ import {
   type AnkiNoteFormats,
 } from '@/lib/anki-formats';
 import { queueForAnki } from '@/lib/anki-queue';
+import { ankiDeckFor } from '@/lib/anki-decks';
 import { useAnkiTransport } from '@/lib/anki-transport';
 import { translateWord, translatePhrase, streamWordGloss, enrichWord } from '@/lib/claude';
 import {
@@ -940,12 +941,10 @@ export default function ReadPage({ params }: { params: Promise<{ bookId: string 
     }
   }, [router, lesson]);
 
-  // Read Anki deck names from localStorage — same keys the Settings page writes.
-  const getAnkiDecks = useCallback(() => {
-    const basic = localStorage.getItem('lector-anki-deck') || activeLang.native;
-    const cloze = localStorage.getItem('lector-anki-cloze-deck') || `${activeLang.native}::Cloze`;
-    return { basic, cloze };
-  }, [activeLang.native]);
+  const getAnkiDecks = useCallback(
+    () => ({ basic: ankiDeckFor(activeLang, 'word'), cloze: ankiDeckFor(activeLang, 'cloze') }),
+    [activeLang],
+  );
 
   // Ensure a vocab entry exists for the current word and return it.
   // Creates a level1 entry if none exists, so the word appears in the vocab list.

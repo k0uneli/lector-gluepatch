@@ -398,13 +398,13 @@
     domain: "anki",
     md: "anki.md#push-to-anki",
     summary: "AnkiConnect addNote from the browser, or POST /api/anki/queue for the add-on.",
-    steps: ["fn:useAnkiTransport", "fn:addWordCard", "fn:addFormattedNote", "fn:addLineToAnki", "route:lessons-clip", "route:anki-proxy", "fn:queueForAnki", "route:anki-queue", "table:anki_pending"],
+    steps: ["fn:useAnkiTransport", "file:anki-decks", "fn:addWordCard", "fn:addFormattedNote", "fn:addLineToAnki", "route:lessons-clip", "route:anki-proxy", "fn:queueForAnki", "route:anki-queue", "table:anki_pending"],
   });
   N("flow:anki-sync", "flow", "Sync Anki reviews", {
     domain: "anki",
     md: "anki.md#sync-anki-reviews",
-    summary: "Upgrade-only map from Anki card type to word state. Heatmap day counts are a second writer.",
-    steps: ["fn:collectAnkiReviews", "route:anki-sync-states", "route:anki-reviews", "table:vocab", "table:knownWords"],
+    summary: "Upgrade-only map from Anki card type to word state, over Lector cards and each language's sync decks. Heatmap day counts are a second writer.",
+    steps: ["fn:collectAnkiReviews", "file:anki-decks", "route:anki-sync-states", "route:anki-reviews", "table:vocab", "table:knownWords"],
   });
   N("flow:language-setup", "flow", "Language setup", {
     domain: "onboarding",
@@ -594,6 +594,7 @@
   N("file:anki-queue", "file", "anki-queue.ts", { path: "src/lib/anki-queue.ts", domain: "anki" });
   N("file:anki-transport", "file", "anki-transport.ts", { path: "src/lib/anki-transport.ts", domain: "anki" });
   N("file:anki-formats", "file", "anki-formats.ts", { path: "src/lib/anki-formats.ts", domain: "anki" });
+  N("file:anki-decks", "file", "anki-decks.ts", { path: "src/lib/anki-decks.ts", domain: "anki" });
   N("file:setup-page", "file", "Setup page", { path: "src/app/setup/page.tsx", domain: "onboarding" });
   N("file:setup-guard", "file", "SetupGuard", { path: "src/components/SetupGuard/index.tsx", domain: "onboarding" });
   N("file:onboarding-client", "file", "onboarding.ts", { path: "src/lib/onboarding.ts", domain: "onboarding" });
@@ -1470,6 +1471,8 @@
   edge("flow:anki-sync", "fn:collectAnkiReviews", "starts");
   edge("fn:collectAnkiReviews", "file:anki-client", "in");
   edge("fn:collectAnkiReviews", "route:anki-sync-states", "http");
+  edge("fn:collectAnkiReviews", "file:anki-decks", "reads");
+  edge("flow:anki-push", "file:anki-decks", "uses");
   edge("route:anki-sync-states", "file:route-anki", "in");
   edge("route:anki-sync-states", "table:vocab", "writes");
   edge("route:anki-sync-states", "table:knownWords", "writes");

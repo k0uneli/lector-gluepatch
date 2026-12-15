@@ -25,6 +25,8 @@ interface AnkiCardStub {
   word: string;
   /** Answers the `tag:lector-<lang>` query for this card. */
   lang?: string;
+  /** An untagged card in this deck, found only by a sync-deck query. */
+  deck?: string;
 }
 
 async function seedVocabEntry(page: Page, text: string, state: string): Promise<string> {
@@ -76,7 +78,6 @@ function makeCardsInfoResult(stubs: AnkiCardStub[]) {
 }
 
 async function mockAnkiConnect(page: Page, cardStubs: AnkiCardStub[]): Promise<string[]> {
-  const cardIds = cardStubs.map((s) => s.cardId);
   const actions: string[] = [];
 
   await page.route('**://localhost:8765/**', async (route: Route) => {
@@ -92,6 +93,7 @@ async function mockAnkiConnect(page: Page, cardStubs: AnkiCardStub[]): Promise<s
     actions.push(body.action);
     const headers = corsHeaders();
     const tagged = body.params?.query?.match(/^tag:lector-(\w+)$/);
+    const inDeck = body.params?.query?.match(/^"deck:([^"]+)"/);
 
     switch (body.action) {
       case 'version':
@@ -111,7 +113,9 @@ async function mockAnkiConnect(page: Page, cardStubs: AnkiCardStub[]): Promise<s
       case 'findCards': {
         const result = tagged
           ? cardStubs.filter((s) => s.lang === tagged[1]).map((s) => s.cardId)
-          : cardIds;
+          : inDeck
+            ? cardStubs.filter((s) => s.deck === inDeck[1]).map((s) => s.cardId)
+            : cardStubs.filter((s) => !s.deck).map((s) => s.cardId);
         await route.fulfill({
           status: 200,
           headers,
@@ -119,13 +123,18 @@ async function mockAnkiConnect(page: Page, cardStubs: AnkiCardStub[]): Promise<s
         });
         break;
       }
-      case 'cardsInfo':
+      case 'cardsInfo': {
+        const asked = new Set((body.params as { cards?: number[] } | undefined)?.cards ?? []);
         await route.fulfill({
           status: 200,
           headers,
-          body: JSON.stringify({ result: makeCardsInfoResult(cardStubs), error: null }),
+          body: JSON.stringify({
+            result: makeCardsInfoResult(cardStubs.filter((s) => asked.has(s.cardId))),
+            error: null,
+          }),
         });
         break;
+      }
       default:
         await route.fulfill({
           status: 200,
@@ -279,7 +288,56 @@ test.describe('Vocab → Sync with Anki back-sync', () => {
       ids.push(...greekRows.map((entry) => entry.id));
       expect(await inLanguage('af')).toEqual([]);
 
-      expect(new Set(actions)).toEqual(new Set(['version', 'deckNames', 'findCards', 'cardsInfo']));
+      expect(new Set(actions)).toEqual(new Set(['version', 'findCards', 'cardsInfo']));
+    } finally {
+      await page.request.put(apiUrl('/api/settings/enabledLanguages'), {
+        data: { value: enabledBefore },
+      });
+    }
+  });
+
+  test('an untagged card in a Russian sync deck imports into Russian, counted per language', async ({
+    page,
+  }) => {
+    const enabledBefore = await (
+      await page.request.get(apiUrl('/api/settings/enabledLanguages'))
+    ).json();
+    await page.request.put(apiUrl('/api/settings/enabledLanguages'), {
+      data: { value: ['af', 'ru'] },
+    });
+    const russian = `слово${Date.now().toString(36)}`;
+    try {
+      await mockAnkiConnect(page, [
+        { cardId: 560, type: 2, interval: 30, word: russian, deck: 'Russian mining' },
+        {
+          cardId: 561,
+          type: 2,
+          interval: 30,
+          word: `ander${Date.now().toString(36)}`,
+          deck: 'Other',
+        },
+      ]);
+      await page.addInitScript(() => {
+        localStorage.setItem('lector-anki-sync-decks:ru', JSON.stringify(['Russian mining']));
+      });
+
+      await page.goto('/vocab');
+      await expect(page.getByText('Anki Connected')).toBeVisible({ timeout: 10000 });
+      await expect(page.getByText('Total Words')).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: /Sync with Anki/ }).click();
+
+      await expect(page.getByText(/Synced 1 reviewed Anki card \(Russian 1\)/)).toBeVisible({
+        timeout: 8000,
+      });
+      await expect(page.getByText(/imported 1 from Anki/)).toBeVisible();
+      const rows = (
+        (await (await page.request.get(apiUrl('/api/vocab?language=ru'))).json()) as Array<{
+          id: string;
+          text: string;
+        }>
+      ).filter((entry) => entry.text === russian);
+      expect(rows).toHaveLength(1);
+      ids.push(rows[0].id);
     } finally {
       await page.request.put(apiUrl('/api/settings/enabledLanguages'), {
         data: { value: enabledBefore },

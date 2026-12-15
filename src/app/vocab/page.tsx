@@ -19,11 +19,12 @@ import {
   addBasicCard,
   addClozeCard,
   addFormattedNote,
-  collectAnkiReviews,
+  collectAnkiReviewsByLanguage,
   syncAnkiStates,
   isAnkiConnected,
-  getDeckNames,
 } from '@/lib/anki';
+import { ankiDeckFor } from '@/lib/anki-decks';
+import { isValidLanguageCode, LANGUAGES } from '@/lib/languages';
 import { activeNoteFormat, loadAnkiNoteFormats } from '@/lib/anki-formats';
 import { queueForAnki } from '@/lib/anki-queue';
 import { useAnkiTransport } from '@/lib/anki-transport';
@@ -50,8 +51,6 @@ export default function VocabPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [selectedEntry, setSelectedEntry] = useState<VocabEntry | null>(null);
   const [ankiConnected, setAnkiConnected] = useState<boolean | null>(null);
-  const [ankiDeck, setAnkiDeck] = useState(activeLang.native);
-  const [ankiClozeDeck, setAnkiClozeDeck] = useState(`${activeLang.native}::Cloze`);
 
   useEffect(() => {
     loadData();
@@ -64,16 +63,6 @@ export default function VocabPage() {
     // from a hosted page the probe is blocked by Local Network Access anyway.
     if (ankiTransport !== 'ankiconnect') return;
     checkAnkiConnection();
-    // Load deck names from settings — match the keys the settings page writes
-    const savedDeck = localStorage.getItem('lector-anki-deck');
-    if (savedDeck) {
-      setAnkiDeck(savedDeck);
-    }
-    const savedClozeDeck = localStorage.getItem('lector-anki-cloze-deck');
-    if (savedClozeDeck) {
-      setAnkiClozeDeck(savedClozeDeck);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ankiTransport]);
 
   const loadData = async () => {
@@ -109,26 +98,7 @@ export default function VocabPage() {
 
   const checkAnkiConnection = async () => {
     try {
-      const connected = await isAnkiConnected();
-      setAnkiConnected(connected);
-      if (connected) {
-        const decks = await getDeckNames();
-        // Only auto-select a deck if the user hasn't saved a preference
-        const savedDeck = localStorage.getItem('lector-anki-deck');
-        if (!savedDeck) {
-          const langNative = activeLang.native.toLowerCase();
-          const langName = activeLang.name.toLowerCase();
-          const matchedDeck = decks.find((d) => {
-            const dl = d.toLowerCase();
-            return dl.includes(langNative) || dl.includes(langName);
-          });
-          if (matchedDeck) {
-            setAnkiDeck(matchedDeck);
-          } else if (decks.length > 0 && decks[0] !== 'Default') {
-            setAnkiDeck(decks[0]);
-          }
-        }
-      }
+      setAnkiConnected(await isAnkiConnected());
     } catch {
       setAnkiConnected(false);
     }
@@ -190,10 +160,6 @@ export default function VocabPage() {
     });
   };
 
-  // Export selected entries to Anki. cardType controls which Anki model
-  // (and which deck) is used — Basic front/back cards go to the user's
-  // configured Basic deck (ankiDeck); Cloze deletions go to the Cloze deck
-  // (ankiClozeDeck). The choice is made via the toggle in VocabList.
   const handleExportToAnki = useCallback(
     async (ids: string[], cardType: 'basic' | 'cloze') => {
       const entriesToExport = entries.filter((e) => ids.includes(e.id) && !e.pushedToAnki);
@@ -237,7 +203,7 @@ export default function VocabPage() {
         return;
       }
 
-      const targetDeck = cardType === 'cloze' ? ankiClozeDeck : ankiDeck;
+      const targetDeck = ankiDeckFor(activeLang, cardType === 'cloze' ? 'cloze' : 'word');
       const cardLabel = cardType === 'cloze' ? 'cloze' : 'basic';
       // Branched rather than assigned to one variable: the two now take the
       // pack in different positions, because only the cloze card renders a
@@ -313,7 +279,7 @@ export default function VocabPage() {
         });
       }
     },
-    [entries, ankiTransport, ankiConnected, ankiDeck, ankiClozeDeck, activeLang],
+    [entries, ankiTransport, ankiConnected, activeLang],
   );
 
   // Mark selected entries as known
@@ -351,17 +317,24 @@ export default function VocabPage() {
 
     try {
       // Reads cards from Anki; the levels change in Lector only.
-      const reviews = await collectAnkiReviews();
-      const result = await syncAnkiStates(reviews);
+      const { items, cardsByLanguage } = await collectAnkiReviewsByLanguage();
+      const result = await syncAnkiStates(items);
       await loadData();
 
       const parts = [`upgraded ${result.updated}`];
       if (result.created) parts.push(`imported ${result.created} from Anki`);
       if (result.skipped) parts.push(`skipped ${result.skipped} (language unknown)`);
-      const cardCount = reviews.length;
+      const cardCount = items.length;
+      const perLanguage = Object.entries(cardsByLanguage)
+        .map(([code, count]) =>
+          isValidLanguageCode(code)
+            ? `${LANGUAGES[code].name} ${count}`
+            : `${count} without a language`,
+        )
+        .join(', ');
       toast.success(
-        `Synced ${cardCount} Anki card${cardCount === 1 ? '' : 's'} — ${parts.join(', ')}.`,
-        { duration: 5000 },
+        `Synced ${cardCount} reviewed Anki card${cardCount === 1 ? '' : 's'}${perLanguage ? ` (${perLanguage})` : ''} — ${parts.join(', ')}.`,
+        { duration: 8000 },
       );
     } catch (error) {
       console.error('Failed to sync with Anki:', error);

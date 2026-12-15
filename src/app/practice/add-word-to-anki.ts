@@ -5,7 +5,7 @@ import type { AnkiTransport } from '@/lib/anki-transport';
 import { getVocabByText, markVocabPushedToAnki, saveVocab } from '@/lib/data-layer';
 import { entryMeaning, type ExpandedDictionaryEntry } from '@/lib/dictionary-client';
 import { foldWord, type LanguageConfig } from '@/lib/languages';
-import { SETTINGS_KEYS } from '@/app/settings/constants';
+import { ankiDeckFor } from '@/lib/anki-decks';
 import type { VocabEntry } from '@/types';
 
 export interface PracticeWordLookup {
@@ -74,7 +74,7 @@ export async function addPracticeWordToAnki(
     return { audioFailed: false };
   }
 
-  const deckName = localStorage.getItem(SETTINGS_KEYS.ANKI_DECK_NAME) || pack.native;
+  const deckName = ankiDeckFor(pack, 'word');
   const format = activeNoteFormat(await loadAnkiNoteFormats(), pack.code, 'word');
   let noteId: number;
   let audioFailed = false;

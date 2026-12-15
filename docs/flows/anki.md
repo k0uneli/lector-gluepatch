@@ -44,6 +44,7 @@ flowchart TD
 | Practice | `src/app/practice/add-word-to-anki.ts` | `addPracticeWordToAnki` |
 | Vocab | `src/app/vocab/page.tsx` | `handleExportToAnki` |
 | Settings | `src/app/settings/components/AnkiSettings/index.tsx` | `AnkiSettings` |
+| Decks | `src/lib/anki-decks.ts`, `src/app/settings/components/AnkiDecks/index.tsx` | `ankiDeckFor`, `ankiSyncDecksFor`, `AnkiDecks` |
 | API | `api/src/routes/anki.ts` | `POST /queue`, `GET /pending`, `POST /ack` |
 | Protocol | `api/src/lib/anki-protocol.ts` | `addonProtocol` |
 | Add-on | `anki-addon/lector/sync.py` | `apply_pending`, `_upsert_note` |
@@ -55,6 +56,7 @@ flowchart TD
 - Re-queue bumps `anki_pending.version`. An ack that is stale cannot remove the new row.
 - When the reader has a `WordSource`, transcript source fields are present.
 - The add-on upserts by `LectorId`. The browser uses note types Basic and Cloze with tag `lector`.
+- Each language has its own word deck and cloze deck, in `localStorage` keys `lector-anki-deck:<code>` and `lector-anki-cloze-deck:<code>`. With no key, the deck is the native name, or the native name with `::Cloze`. The old global keys `lector-anki-deck` and `lector-anki-cloze-deck` count only for a language whose name the deck contains.
 - On AnkiConnect, `settings.ankiNoteFormats` can set a word card and a sentence card for each language. Each card uses any note type, and maps its fields to Word, Sentence, Sentence (cloze), Definition, Definition #2, Image, or Pronunciation. The add-on transport ignores this setting.
 - A Pronunciation field gets server TTS through `storeMediaFile`. With no server voice, the note is added and the field stays empty.
 - A Sentence audio field gets the whole sentence. When the word came from an audio or video transcript line, that is the line's clip from `GET /api/lessons/:id/clip`. Otherwise it is server TTS of the sentence.
@@ -71,7 +73,7 @@ flowchart TD
 
 ### Tests
 
-`e2e/reader-anki.spec.ts`, `e2e/vocab-anki-export.spec.ts`, `e2e/anki-addon.spec.ts`, `e2e/anki-card-formats.spec.ts`, `e2e/transcript-line-anki.spec.ts`, `e2e/practice-anki.spec.ts`.
+`e2e/reader-anki.spec.ts`, `e2e/vocab-anki-export.spec.ts`, `e2e/anki-decks.spec.ts`, `e2e/anki-addon.spec.ts`, `e2e/anki-card-formats.spec.ts`, `e2e/transcript-line-anki.spec.ts`, `e2e/practice-anki.spec.ts`.
 
 ## Sync Anki reviews
 
@@ -95,19 +97,25 @@ flowchart TD
 
 | Role | Path | Function |
 | --- | --- | --- |
-| Client | `src/lib/anki.ts` | `collectAnkiReviews`, `syncAnkiStates`, `ankiCardToState` |
+| Client | `src/lib/anki.ts` | `collectAnkiReviewsByLanguage`, `syncAnkiStates`, `ankiCardToState` |
+| Sync decks | `src/lib/anki-decks.ts` | `ankiSyncDecksFor` |
 | Vocab page | `src/app/vocab/page.tsx` | `handleSyncWithAnki` |
 | Stats | `src/app/stats/page.tsx` | `syncAnkiReviews` |
 | Client | `src/lib/data-layer.ts` | `syncAnkiReviews` |
 | API | `api/src/routes/anki.ts` | `POST /sync-states`, `POST /reviews`, `POST /sync-reviews`, `reconcileReviewItems` |
 | Add-on | `anki-addon/lector/sync.py` | `post_reviews`, `flush_reviews` |
 
-For a note type in `settings.ankiNoteFormats`, `collectAnkiReviews` reads the word from the field mapped to Word. A card of that note type with an empty Word field is skipped.
+For a note type in `settings.ankiNoteFormats`, `collectAnkiReviews` reads the word from the field mapped to Word. A card of that note type with an empty Word field is skipped. For other note types, the word comes from bold text in Front or Text, then the field `Word`, then `Expression`, `Simplified` or a field named for an enabled language (such as `Russian`), then a short Front, then a cloze. A value from `Expression`, `Simplified` or a language field is cut at the first `/`, `,`, `;` or `(`. The vocab toast gives the card count for each language.
 
-The AnkiConnect sync reads Anki with `findCards` and `cardsInfo` only. It never writes to Anki. The browser sends one item per card, and the server finds each card's language:
+The AnkiConnect sync reads Anki with `findCards` and `cardsInfo` only. It never writes to Anki. It reads two sets of reviewed cards:
+
+- Cards with the tag `lector` or `afrikaans-reader`.
+- Cards in the sync decks of each enabled language, and in their subdecks. Settings stores the list in `localStorage` key `lector-anki-sync-decks:<code>`. With no key, the list is that language's saved word and cloze decks. Cards with the tag `lector-sentence` are left out.
+
+The browser sends one item per card. The client sets `lang` from the card's `lector-<code>` tag, then from its sync deck. A deck in the lists of two languages sets no language. The server finds each card's language:
 
 1. The card's note ID equals a vocab row's `ankiNoteId`. The card takes that row and its language.
-2. The card carries a `lector-<code>` tag. Lector adds that tag to each new word, basic and cloze card. The client asks `findCards` once per enabled language.
+2. The item has `lang`.
 3. The word is in the vocab of exactly one language.
 
 Otherwise the card is skipped, and the toast counts it. A skipped card is never imported into the active language. The add-on's `POST /reviews` keeps its contract: an item without `lang` goes to the active language.
@@ -116,4 +124,4 @@ Upgrade only. The path never demotes and never touches `ignored`. New Anki cards
 
 Unreachable AnkiConnect on `/sync-reviews` returns `{ connected: false, synced: 0 }` and does not wipe data.
 
-Tests: `e2e/vocab-anki-sync.spec.ts`, `e2e/anki-stats.spec.ts`.
+Tests: `e2e/vocab-anki-sync.spec.ts`, `e2e/anki-decks.spec.ts`, `e2e/anki-stats.spec.ts`.

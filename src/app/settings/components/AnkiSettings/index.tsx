@@ -7,6 +7,7 @@ import { useLectorMode } from '@/lib/use-env';
 import { useCallback, useEffect, useState } from 'react';
 import { SETTINGS_KEYS } from '../../constants';
 import AnkiCardFormats from '../AnkiCardFormats';
+import AnkiDecks from '../AnkiDecks';
 
 /**
  * Three transports (#241), chosen by the user — not inferred from deployment:
@@ -80,8 +81,6 @@ export default function AnkiSettings() {
   const transport = transportOverride ?? resolvedTransport;
   const viaAnkiConnect = transport === 'ankiconnect' || transport === 'server';
 
-  const [ankiClozeDeckName, setAnkiClozeDeckName] = useState('');
-  const [ankiDeckName, setAnkiDeckName] = useState('');
   const [defaultCardType, setDefaultCardType] = useState('');
   const [ankiConnected, setAnkiConnected] = useState(false);
   const [ankiDecks, setAnkiDecks] = useState<string[]>([]);
@@ -105,8 +104,6 @@ export default function AnkiSettings() {
     getSetting<string>('ankiConnectUrl').then((url) => {
       if (url) setAnkiConnectUrl(url);
     });
-    setAnkiClozeDeckName(localStorage.getItem(SETTINGS_KEYS.ANKI_CLOZE_DECK_NAME) || '');
-    setAnkiDeckName(localStorage.getItem(SETTINGS_KEYS.ANKI_DECK_NAME) || '');
     setDefaultCardType(localStorage.getItem(SETTINGS_KEYS.DEFAULT_CARD_TYPE) || '');
   }, [viaAnkiConnect]);
 
@@ -223,7 +220,7 @@ export default function AnkiSettings() {
           {transport === 'server' ? (
             <p data-testid="anki-server-note" className="text-xs text-muted-foreground">
               The Lector server sends each card to the AnkiConnect at its{' '}
-              <code>ANKI_CONNECT_URL</code> setting. Deck names are saved on each device.
+              <code>ANKI_CONNECT_URL</code> setting.
             </p>
           ) : (
             <div>
@@ -251,74 +248,7 @@ export default function AnkiSettings() {
             </div>
           )}
 
-          <div>
-            <label className="block text-sm font-medium text-foreground">Vocab Deck</label>
-            <p className="mb-1 text-xs text-muted-foreground">
-              Deck for word cards and Basic exports
-            </p>
-            {ankiConnected && ankiDecks.length > 0 ? (
-              <select
-                value={ankiDeckName}
-                onChange={(e) => {
-                  localStorage.setItem(SETTINGS_KEYS.ANKI_DECK_NAME, e.target.value);
-                  setAnkiDeckName(e.target.value);
-                }}
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
-              >
-                {ankiDecks.map((deck) => (
-                  <option key={deck} value={deck}>
-                    {deck}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                value={ankiDeckName}
-                onChange={(e) => {
-                  localStorage.setItem(SETTINGS_KEYS.ANKI_DECK_NAME, e.target.value);
-                  setAnkiDeckName(e.target.value);
-                }}
-                placeholder="Deck name"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
-              />
-            )}
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-foreground">Cloze Practice Deck</label>
-            <p className="mb-2 text-xs text-muted-foreground">
-              Deck for sentence cards, cloze practice and Cloze exports
-            </p>
-            {ankiConnected && ankiDecks.length > 0 ? (
-              <select
-                value={ankiClozeDeckName}
-                onChange={(e) => {
-                  localStorage.setItem(SETTINGS_KEYS.ANKI_CLOZE_DECK_NAME, e.target.value);
-                  setAnkiClozeDeckName(e.target.value);
-                }}
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
-              >
-                {ankiDecks.map((deck) => (
-                  <option key={deck} value={deck}>
-                    {deck}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                value={ankiClozeDeckName}
-                onChange={(e) => {
-                  const newVal = e.target.value;
-
-                  localStorage.setItem(SETTINGS_KEYS.ANKI_CLOZE_DECK_NAME, newVal);
-                  setAnkiClozeDeckName(newVal);
-                }}
-                placeholder="Cloze deck name"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-1 focus:ring-ring focus:outline-none"
-              />
-            )}
-          </div>
+          <AnkiDecks connected={ankiConnected} decks={ankiDecks} />
           <div>
             <label className="block text-sm font-medium text-foreground">Default Card Type</label>
             <p className="mb-2 text-xs text-muted-foreground">

@@ -12,7 +12,7 @@ import { queueForAnki } from '@/lib/anki-queue';
 import { useAnkiTransport } from '@/lib/anki-transport';
 import { clozeTokenSeparator, foldWord, resolveClozeTokens } from '@/lib/languages';
 import { getVocabByText, saveVocab } from '@/lib/data-layer';
-import { ANKI_CLOZE_DECK_SETTING_KEY } from '../../constants';
+import { ankiDeckFor } from '@/lib/anki-decks';
 import { CurrentSentence, IFeedbackData } from '../../types';
 import { canSpeak, speak } from '@/lib/tts';
 import { useActiveLanguage } from '@/utils/hooks';
@@ -46,8 +46,7 @@ export default function Feedback({
 
     setIsAddingToAnki(true);
     try {
-      const deckName =
-        localStorage.getItem(ANKI_CLOZE_DECK_SETTING_KEY) || `${activeLang.native}::Cloze`;
+      const deckName = ankiDeckFor(activeLang, 'cloze');
 
       const cleanWord = splitTrailingPunctuation(current.sentence.clozeWord)[0];
 
