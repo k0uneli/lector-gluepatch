@@ -1,0 +1,27 @@
+# HTTPS for Lector on a home network. LECTOR_HOST is the server's LAN address.
+# Caddy signs the certificate with its own CA; trust that CA once on each device.
+{
+	skip_install_trust
+	# A browser that opens an IP address sends no SNI.
+	default_sni {$LECTOR_HOST}
+}
+
+https://{$LECTOR_HOST} {
+	tls internal
+
+	@api path /api/* /health
+	reverse_proxy @api lector:3457
+	reverse_proxy lector:3000
+}
+
+http://{$LECTOR_HOST} {
+	handle /lector-ca.crt {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type application/x-x509-ca-cert
+		file_server
+	}
+	handle {
+		redir https://{$LECTOR_HOST}{uri}
+	}
+}

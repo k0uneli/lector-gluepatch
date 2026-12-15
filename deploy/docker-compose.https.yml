@@ -1,0 +1,24 @@
+# HTTPS on a home network, so a phone can use the microphone. See README.md.
+#   LECTOR_HOST=192.168.1.10 API_URL=https://192.168.1.10 \
+#     docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+services:
+  caddy:
+    image: caddy:2
+    container_name: lector-caddy
+    restart: unless-stopped
+    depends_on:
+      - lector
+    ports:
+      - '80:80'
+      - '443:443'
+    environment:
+      - LECTOR_HOST=${LECTOR_HOST:?set LECTOR_HOST to the LAN address of the server}
+    volumes:
+      - ./https/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Holds the root CA. Keep it, or every device must trust a new one.
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

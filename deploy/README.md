@@ -103,3 +103,25 @@ Settings → Voice Recognition selects the speech model:
   - **HTTP** uses an OpenAI-compatible `POST /v1/audio/transcriptions`, for example a second Whisper server.
 
 The HTTP protocol sends the language hint. The realtime protocol does not, so the model must detect the language.
+
+## HTTPS on a home network
+
+A phone can use the microphone only on an HTTPS page. `docker-compose.https.yml` adds a Caddy container that serves Lector at `https://<LAN address>`. It needs no domain and no VPN. Caddy sends `/api/*` and `/health` to the API and all other paths to the UI, so the page and the API have one origin. Caddy also passes WebSocket upgrades.
+
+Caddy makes its own certificate authority (CA) and signs a certificate for the LAN address. The root certificate is valid for about 10 years. It stays in the `caddy-data` volume. If the address changes, Caddy signs a new certificate with the same root, so the devices do not need a change.
+
+1. Copy `docker-compose.https.yml` and the `https/` folder next to `docker-compose.yml`.
+2. Start both files. `API_URL` is the HTTPS origin, with no port:
+
+   ```bash
+   LECTOR_HOST=192.168.1.10 API_URL=https://192.168.1.10 \
+     docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+   ```
+
+3. Trust the root certificate once on each device. Get it from `http://<LAN address>/lector-ca.crt`.
+   - **iPhone or iPad:** open the address in Safari and allow the download. Go to Settings, then Profile Downloaded, and select Install. Then go to Settings, General, About, Certificate Trust Settings, and turn on "Caddy Local Authority".
+   - **Android:** go to Settings, Security, Encryption & credentials, Install a certificate, CA certificate.
+   - **Firefox on a computer:** go to Settings, Privacy & Security, Certificates, View Certificates, Authorities, Import.
+4. Open `https://<LAN address>`.
+
+Ports 3400 and 3457 stay open. On the server itself, `http://localhost:3400` with `API_URL=http://localhost:3457` still works, and the browser treats `localhost` as secure.

@@ -47,6 +47,8 @@ The UI listens on port 3400. The API listens on port 3457. The browser calls the
 
 If the browser is not on the server, set `API_URL` to the origin that the browser uses for the API. Example: `http://192.168.1.10:3457`.
 
+Speech input on a phone needs HTTPS. For HTTPS on a home network with no domain, see [HTTPS on a home network](deploy/README.md#https-on-a-home-network).
+
 ```bash
 # optional: cloud translation for rare words
 export ANTHROPIC_API_KEY=sk-ant-...
