@@ -38,7 +38,14 @@ const { default: app, READING_COLLECTION_TITLE } = await import('./reading-chall
 const FIXTURE_DIR = path.resolve('.test-data', 'dict-reading-fixture');
 const previousDictDir = process.env.DICT_DIR;
 const USER = 'local';
-const WORDS = ['кот', 'видит', 'дом', 'большой', 'и', ...Array.from({ length: 30 }, (_, i) => `слово${i}`)];
+const WORDS = [
+  'кот',
+  'видит',
+  'дом',
+  'большой',
+  'и',
+  ...Array.from({ length: 30 }, (_, i) => `слово${i}`),
+];
 
 beforeAll(() => {
   fs.mkdirSync(FIXTURE_DIR, { recursive: true });
@@ -85,6 +92,12 @@ interface Challenge {
   newPercent: number;
   newWords: string[];
   progress: number;
+  quiz: {
+    questions: string[];
+    results: Array<{ response: string; correct: boolean; feedback: string; answer: string }> | null;
+    score: number | null;
+    lessonId: string | null;
+  } | null;
 }
 
 async function generate(body: unknown = {}) {
@@ -206,5 +219,163 @@ describe('reading challenge', () => {
     const res = await req('POST', '/today', {});
     expect(res.status).toBe(502);
     expect((await res.json()).code).toBe('NO_TEXT');
+  });
+});
+
+describe('reading comprehension quiz', () => {
+  const QUIZ = {
+    questions: [
+      { question: 'Что видит кот?', answer: 'Дом.' },
+      { question: 'Какой кот?', answer: 'Большой.' },
+    ],
+  };
+  const GRADES = {
+    results: [
+      { correct: true, feedback: 'Right.' },
+      { correct: false, feedback: 'The cat is big.' },
+    ],
+  };
+
+  async function startQuiz() {
+    const res = await req('POST', '/today/quiz');
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { challenge: Challenge }).challenge;
+  }
+
+  test('needs today’s text first', async () => {
+    const res = await req('POST', '/today/quiz');
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe('NO_CHALLENGE');
+  });
+
+  test('writes the questions once and hides the model answers', async () => {
+    seedKnown();
+    replies = [{ title: 'Кот', text: 'Кот видит дом.\n\nБольшой кот и дом.' }, QUIZ];
+    const challenge = await generate();
+    expect(challenge.quiz).toBeNull();
+
+    const withQuiz = await startQuiz();
+    expect(withQuiz.quiz).toEqual({
+      questions: ['Что видит кот?', 'Какой кот?'],
+      results: null,
+      score: null,
+      lessonId: null,
+    });
+    expect(prompts[1]).toContain('Кот видит дом.');
+    expect(JSON.stringify(await (await req('GET', '/today')).json())).not.toContain('Большой.');
+
+    await startQuiz();
+    expect(prompts).toHaveLength(2);
+  });
+
+  test('grades the answers and archives them as a lesson after the text', async () => {
+    seedKnown();
+    replies = [{ title: 'Кот', text: 'Кот видит дом.' }, QUIZ, GRADES];
+    const challenge = await generate();
+    await startQuiz();
+
+    const res = await req('POST', '/today/quiz/answers', { answers: ['дом', 'small'] });
+    expect(res.status).toBe(200);
+    const graded = ((await res.json()) as { challenge: Challenge }).challenge;
+    expect(graded.quiz?.score).toBe(1);
+    expect(graded.quiz?.results).toEqual([
+      { response: 'дом', correct: true, feedback: 'Right.', answer: 'Дом.' },
+      { response: 'small', correct: false, feedback: 'The cat is big.', answer: 'Большой.' },
+    ]);
+    expect(prompts[2]).toContain("Student's answer: small");
+
+    const lesson = db
+      .prepare('SELECT title, textContent, collectionId, sortOrder FROM lessons WHERE id = ?')
+      .get(graded.quiz!.lessonId) as Record<string, string | number>;
+    const text = db
+      .prepare('SELECT sortOrder FROM lessons WHERE id = ?')
+      .get(challenge.lessonId) as { sortOrder: number };
+    expect(lesson.title).toBe(`${challenge.day} · Кот · Questions`);
+    expect(lesson.collectionId).toBe(challenge.collectionId);
+    expect(lesson.sortOrder).toBe(text.sortOrder + 1);
+    expect(lesson.textContent).toContain('✓ дом');
+    expect(lesson.textContent).toContain('→ Большой.');
+
+    const again = await req('POST', '/today/quiz/answers', { answers: ['x', 'y'] });
+    expect(
+      ((await again.json()) as { challenge: Challenge }).challenge.quiz?.results?.[1].response,
+    ).toBe('small');
+    expect(prompts).toHaveLength(3);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM lessons WHERE userId = ?').get(USER)).toEqual({
+      n: 2,
+    });
+  });
+
+  test('blank answers are graded without the provider', async () => {
+    seedKnown();
+    replies = [{ title: 'Кот', text: 'Кот видит дом.' }, QUIZ];
+    await generate();
+    await startQuiz();
+    const res = await req('POST', '/today/quiz/answers', { answers: ['', '  '] });
+    const graded = ((await res.json()) as { challenge: Challenge }).challenge;
+    expect(graded.quiz?.score).toBe(0);
+    expect(graded.quiz?.lessonId).toBeString();
+    expect(prompts).toHaveLength(2);
+  });
+
+  test.each([
+    [{}, 'answers'],
+    [{ answers: 'дом' }, 'answers'],
+    [{ answers: ['дом', 3] }, 'answers'],
+    [{ answers: ['дом', 'x'.repeat(1001)] }, 'answers'],
+    [{ answers: ['дом'] }, 'Send 2 answers'],
+  ])('rejects %p', async (body, message) => {
+    seedKnown();
+    replies = [{ title: 'Кот', text: 'Кот видит дом.' }, QUIZ];
+    await generate();
+    await startQuiz();
+    const res = await req('POST', '/today/quiz/answers', body);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain(message);
+    expect(prompts).toHaveLength(2);
+  });
+
+  test('answers before the questions are a 409', async () => {
+    seedKnown();
+    await generate();
+    const res = await req('POST', '/today/quiz/answers', { answers: [] });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe('NO_QUIZ');
+  });
+
+  test('a provider failure stores no questions, and a retry works', async () => {
+    seedKnown();
+    replies = [{ title: 'Кот', text: 'Кот видит дом.' }, QUIZ];
+    await generate();
+    failNext = true;
+    const res = await req('POST', '/today/quiz');
+    expect(res.status).toBe(502);
+    expect(
+      ((await (await req('GET', '/today')).json()) as { challenge: Challenge }).challenge.quiz,
+    ).toBeNull();
+    expect((await startQuiz()).quiz?.questions).toHaveLength(2);
+  });
+
+  test('a reply with no questions is a 502', async () => {
+    seedKnown();
+    replies = [{ title: 'Кот', text: 'Кот видит дом.' }, { questions: [] }];
+    await generate();
+    const res = await req('POST', '/today/quiz');
+    expect(res.status).toBe(502);
+    expect((await res.json()).code).toBe('NO_QUESTIONS');
+  });
+
+  test('a deleted archive lesson leaves the results without a link', async () => {
+    seedKnown();
+    replies = [{ title: 'Кот', text: 'Кот видит дом.' }, QUIZ, GRADES];
+    await generate();
+    await startQuiz();
+    const res = await req('POST', '/today/quiz/answers', { answers: ['дом', 'small'] });
+    const lessonId = ((await res.json()) as { challenge: Challenge }).challenge.quiz!.lessonId;
+    db.prepare('DELETE FROM lessons WHERE id = ?').run(lessonId);
+    const today = ((await (await req('GET', '/today')).json()) as { challenge: Challenge })
+      .challenge;
+    expect(today.quiz?.lessonId).toBeNull();
+    expect(today.quiz?.score).toBe(1);
   });
 });

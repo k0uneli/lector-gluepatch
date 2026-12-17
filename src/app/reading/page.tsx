@@ -15,6 +15,7 @@ import {
   type ReadingChallenge,
 } from '@/lib/reading-challenge';
 import { useActiveLanguage } from '@/utils/hooks';
+import ReadingQuiz from './components/ReadingQuiz';
 
 type Status = 'loading' | 'ready' | 'generating';
 
@@ -138,6 +139,8 @@ export default function ReadingChallengePage() {
               )}
             </div>
           )}
+
+          <ReadingQuiz challenge={challenge} onChange={setChallenge} />
 
           <p className="text-xs text-muted-foreground">
             Today’s text is also in your library, in the Daily Reading collection. A new one is

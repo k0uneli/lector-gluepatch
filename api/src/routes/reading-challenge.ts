@@ -19,6 +19,14 @@ import {
   type ReadingChallengeText,
 } from '../lib/reading-challenge';
 import {
+  QUIZ_MAX_ANSWER_CHARS,
+  formatQuizLesson,
+  gradeReadingQuiz,
+  writeReadingQuiz,
+  type QuizQuestion,
+  type QuizResult,
+} from '../lib/reading-quiz';
+import {
   aggregateGrowthCheck,
   collectionMetadataBytes,
   growingRowCheck,
@@ -39,6 +47,9 @@ interface ChallengeRow {
   wordCount: number | null;
   progress: number | null;
   collectionId: string | null;
+  quiz: string | null;
+  quizResults: string | null;
+  quizLessonId: string | null;
 }
 
 function parseWords(value: string): string[] {
@@ -48,6 +59,35 @@ function parseWords(value: string): string[] {
   } catch {
     return [];
   }
+}
+
+function parseJsonArray<T>(value: string | null): T[] | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? (parsed as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function quizDto(row: ChallengeRow) {
+  const questions = parseJsonArray<QuizQuestion>(row.quiz);
+  if (!questions) return null;
+  const results = parseJsonArray<QuizResult>(row.quizResults);
+  return {
+    questions: questions.map((q) => q.question),
+    results: results
+      ? questions.map((q, i) => ({
+          response: results[i]?.response ?? '',
+          correct: results[i]?.correct === true,
+          feedback: results[i]?.feedback ?? '',
+          answer: q.answer,
+        }))
+      : null,
+    score: results ? results.filter((r) => r.correct === true).length : null,
+    lessonId: row.quizLessonId,
+  };
 }
 
 function toDto(row: ChallengeRow) {
@@ -61,6 +101,7 @@ function toDto(row: ChallengeRow) {
     newPercent: row.newPercent,
     newWords: parseWords(row.newWords),
     progress: row.progress ?? 0,
+    quiz: quizDto(row),
   };
 }
 
@@ -69,9 +110,11 @@ function todayChallenge(userId: string, language: string, day: string): Challeng
   const row = db
     .prepare(
       `SELECT r.day, r.lessonId, r.title, r.targetNewPercent, r.newPercent, r.newWords,
-              l.wordCount, l.progress_percentComplete AS progress, l.collectionId
+              l.wordCount, l.progress_percentComplete AS progress, l.collectionId,
+              r.quiz, r.quizResults, q.id AS quizLessonId
          FROM reading_challenges r
          LEFT JOIN lessons l ON l.id = r.lessonId AND l.userId = r.userId
+         LEFT JOIN lessons q ON q.id = r.quizLessonId AND q.userId = r.userId
         WHERE r.userId = ? AND r.language = ? AND r.day = ?`,
     )
     .get(userId, language, day) as ChallengeRow | null;
@@ -126,7 +169,11 @@ function saveChallenge(
             { metric: 'maxCollections' as const },
             ...growingRowCheck(
               'maxCollectionMetadataBytes',
-              collectionMetadataBytes({ title: READING_COLLECTION_TITLE, author: 'Lector', coverUrl: null }),
+              collectionMetadataBytes({
+                title: READING_COLLECTION_TITLE,
+                author: 'Lector',
+                coverUrl: null,
+              }),
             ),
           ]),
       { metric: 'maxLessons' },
@@ -210,6 +257,82 @@ function validateSettings(body: { words?: unknown; newPercent?: unknown }) {
 
 const generating = new Map<string, Promise<unknown>>();
 
+/** Waits for another request on the same key, so a double click spends one LLM call. */
+async function exclusive<T>(key: string, job: () => Promise<T>): Promise<T> {
+  const previous = generating.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => {}).then(job);
+  generating.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (generating.get(key) === run) generating.delete(key);
+  }
+}
+
+function lessonText(userId: string, lessonId: string): string {
+  const row = db
+    .prepare('SELECT textContent FROM lessons WHERE id = ? AND userId = ?')
+    .get(lessonId, userId) as { textContent: string } | null;
+  return row?.textContent ?? '';
+}
+
+function saveQuizResults(
+  userId: string,
+  language: string,
+  pack: LanguageConfig,
+  row: ChallengeRow,
+  questions: readonly QuizQuestion[],
+  results: readonly QuizResult[],
+) {
+  const now = new Date().toISOString();
+  const lessonId = randomUUID();
+  const lessonTitle = `${row.day} · ${row.title} · Questions`;
+  const textContent = formatQuizLesson(questions, results);
+  const contentBytes = lessonTextBytes(textContent, lessonTitle);
+  const storeResults = (quizLessonId: string | null) =>
+    db
+      .prepare(
+        `UPDATE reading_challenges SET quizResults = ?, quizLessonId = ?
+          WHERE userId = ? AND language = ? AND day = ?`,
+      )
+      .run(JSON.stringify(results), quizLessonId, userId, language, row.day);
+
+  const verdict = entitlements.reserveCount(
+    userId,
+    [
+      { metric: 'maxLessons' },
+      ...growingRowCheck('maxLessonTextBytes', contentBytes),
+      ...aggregateGrowthCheck('maxLessonTextBytesTotal', contentBytes),
+    ],
+    () => {
+      const { nextOrder } = db
+        .prepare(
+          'SELECT COALESCE(MAX(sortOrder), -1) + 1 AS nextOrder FROM lessons WHERE collectionId = ? AND userId = ?',
+        )
+        .get(row.collectionId, userId) as { nextOrder: number };
+      db.prepare(
+        `INSERT INTO lessons (id, collectionId, title, sortOrder, textContent, wordCount, segmentWords, language, createdAt, lastReadAt, userId)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        lessonId,
+        row.collectionId,
+        lessonTitle,
+        nextOrder,
+        textContent,
+        countWords(textContent, pack),
+        buildSegmentWords(textContent, pack),
+        language,
+        now,
+        now,
+        userId,
+      );
+      storeResults(lessonId);
+    },
+  );
+  if (!verdict.allowed) storeResults(null);
+  return verdict;
+}
+
 const app = new Hono();
 
 // GET /api/reading-challenge/today — today's challenge, null until it is generated.
@@ -264,10 +387,13 @@ app.post('/today', async (c) => {
   ).map((r) => r.title);
 
   const job = (async () => {
-    const result = await buildReadingChallenge(
-      getProvider(userId, { byok: reservation!.byok }),
-      { known, pack, words: settings.words, newPercent: settings.newPercent, avoidTitles },
-    );
+    const result = await buildReadingChallenge(getProvider(userId, { byok: reservation!.byok }), {
+      known,
+      pack,
+      words: settings.words,
+      newPercent: settings.newPercent,
+      avoidTitles,
+    });
     reservation = null;
     return result && saveChallenge(userId, language, pack, day, settings.newPercent, result);
   })();
@@ -290,6 +416,137 @@ app.post('/today', async (c) => {
   }
   if (!saved.allowed) return planLimitResponse(c, saved);
   return c.json({ day, challenge: toDto(todayChallenge(userId, language, day)!) });
+});
+
+// POST /api/reading-challenge/today/quiz — write comprehension questions, or return them when they exist.
+app.post('/today/quiz', async (c) => {
+  const userId = getCurrentUserId(c);
+  const language = resolveLanguage(c.req.query('language'), userId);
+  const day = getTodayDate(userId);
+
+  const outcome = await exclusive(`${userId}\0${language}\0${day}\0quiz`, async () => {
+    const row = todayChallenge(userId, language, day);
+    if (!row) return { status: 'no-challenge' as const };
+    if (row.quiz) return { status: 'ok' as const };
+
+    const verdict = entitlements.reserve(userId, 'llmRequestsPerMonth');
+    if (!verdict.allowed) return { status: 'limit' as const, verdict };
+    const reservation = verdict.reservation;
+    let questions: QuizQuestion[] | null;
+    try {
+      questions = await writeReadingQuiz(getProvider(userId, { byok: reservation.byok }), {
+        pack: getLanguageConfig(language),
+        title: row.title,
+        text: lessonText(userId, row.lessonId),
+        wordCount: row.wordCount ?? 0,
+      });
+    } catch (error) {
+      entitlements.refund(reservation);
+      console.error('Reading quiz generation error:', error);
+      return { status: 'failed' as const };
+    }
+    if (!questions) return { status: 'empty' as const };
+    db.prepare(
+      'UPDATE reading_challenges SET quiz = ? WHERE userId = ? AND language = ? AND day = ?',
+    ).run(JSON.stringify(questions), userId, language, day);
+    return { status: 'ok' as const };
+  });
+
+  switch (outcome.status) {
+    case 'no-challenge':
+      return c.json({ error: 'Write today’s text first.', code: 'NO_CHALLENGE' }, 404);
+    case 'limit':
+      return planLimitResponse(c, outcome.verdict);
+    case 'failed':
+      return c.json(
+        { error: 'Could not write the questions. Check the AI provider in Settings.' },
+        502,
+      );
+    case 'empty':
+      return c.json(
+        { error: 'The AI returned no questions. Try again.', code: 'NO_QUESTIONS' },
+        502,
+      );
+  }
+  return c.json({ day, challenge: toDto(todayChallenge(userId, language, day)!) });
+});
+
+// POST /api/reading-challenge/today/quiz/answers — grade the answers once and archive them as a lesson.
+app.post('/today/quiz/answers', async (c) => {
+  const userId = getCurrentUserId(c);
+  const language = resolveLanguage(c.req.query('language'), userId);
+  const day = getTodayDate(userId);
+  const body = (await c.req.json().catch(() => ({}))) as { answers?: unknown };
+  const answers = body.answers;
+  if (
+    !Array.isArray(answers) ||
+    !answers.every((a) => typeof a === 'string' && a.length <= QUIZ_MAX_ANSWER_CHARS)
+  ) {
+    return c.json(
+      { error: `answers must be a list of texts of at most ${QUIZ_MAX_ANSWER_CHARS} characters` },
+      400,
+    );
+  }
+
+  const outcome = await exclusive(`${userId}\0${language}\0${day}\0quiz`, async () => {
+    const row = todayChallenge(userId, language, day);
+    if (!row) return { status: 'no-challenge' as const };
+    const questions = parseJsonArray<QuizQuestion>(row.quiz);
+    if (!questions) return { status: 'no-quiz' as const };
+    if (row.quizResults) return { status: 'ok' as const };
+    if (answers.length !== questions.length)
+      return { status: 'count' as const, expected: questions.length };
+
+    const needsProvider = answers.some((a) => a.trim() !== '');
+    const verdict = needsProvider ? entitlements.reserve(userId, 'llmRequestsPerMonth') : null;
+    if (verdict && !verdict.allowed) return { status: 'limit' as const, verdict };
+    const reservation = verdict?.reservation ?? null;
+    const pack = getLanguageConfig(language);
+    let results: QuizResult[];
+    try {
+      results = await gradeReadingQuiz(
+        reservation ? getProvider(userId, { byok: reservation.byok }) : null,
+        {
+          pack,
+          text: lessonText(userId, row.lessonId),
+          questions,
+          responses: answers,
+        },
+      );
+    } catch (error) {
+      if (reservation) entitlements.refund(reservation);
+      console.error('Reading quiz grading error:', error);
+      return { status: 'failed' as const };
+    }
+    const saved = saveQuizResults(userId, language, pack, row, questions, results);
+    return { status: 'ok' as const, archived: saved.allowed };
+  });
+
+  switch (outcome.status) {
+    case 'no-challenge':
+      return c.json({ error: 'Write today’s text first.', code: 'NO_CHALLENGE' }, 404);
+    case 'no-quiz':
+      return c.json({ error: 'Get the questions first.', code: 'NO_QUIZ' }, 409);
+    case 'count':
+      return c.json({ error: `Send ${outcome.expected} answers, one per question.` }, 400);
+    case 'limit':
+      return planLimitResponse(c, outcome.verdict);
+    case 'failed':
+      return c.json(
+        { error: 'Could not check your answers. Check the AI provider in Settings.' },
+        502,
+      );
+  }
+  return c.json({
+    day,
+    challenge: toDto(todayChallenge(userId, language, day)!),
+    ...(outcome.archived === false
+      ? {
+          archiveError:
+            'Your plan’s lesson limit is reached, so the answers are not in your library.',
+        }
+      : {}),
+  });
 });
 
 export default app;

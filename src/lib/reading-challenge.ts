@@ -11,6 +11,24 @@ export const READING_WORDS_STEP = 50;
 export const READING_DEFAULT_NEW_PERCENT = 5;
 export const READING_MAX_NEW_PERCENT = 20;
 
+export interface ReadingQuizResult {
+  response: string;
+  correct: boolean;
+  /** One short English sentence. */
+  feedback: string;
+  /** The model answer, in the text's language. */
+  answer: string;
+}
+
+export interface ReadingQuiz {
+  questions: string[];
+  /** Null until the answers are graded. */
+  results: ReadingQuizResult[] | null;
+  score: number | null;
+  /** The archived questions-and-answers lesson; null when it is not in the library. */
+  lessonId: string | null;
+}
+
 export interface ReadingChallenge {
   day: string;
   lessonId: string;
@@ -23,11 +41,14 @@ export interface ReadingChallenge {
   newWords: string[];
   /** Reading progress, 0-100. */
   progress: number;
+  quiz: ReadingQuiz | null;
 }
 
 export interface ReadingChallengeToday {
   day: string;
   challenge: ReadingChallenge | null;
+  /** Set when the answers were graded but the archive lesson could not be saved. */
+  archiveError?: string;
 }
 
 export class ReadingChallengeError extends Error {
@@ -68,8 +89,11 @@ export function getReadingNewPercent(): number {
   );
 }
 
-async function call<T>(init?: RequestInit): Promise<T> {
-  const res = await apiFetch(`/api/reading-challenge/today?language=${getActiveLanguage()}`, init);
+async function call<T>(init?: RequestInit, path = ''): Promise<T> {
+  const res = await apiFetch(
+    `/api/reading-challenge/today${path}?language=${getActiveLanguage()}`,
+    init,
+  );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
     throw new ReadingChallengeError(data.error || 'Something went wrong', data.code);
@@ -90,4 +114,46 @@ export function startReadingChallenge(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ words, newPercent }),
   });
+}
+
+export function startReadingQuiz(): Promise<ReadingChallengeToday> {
+  return call({ method: 'POST' }, '/quiz');
+}
+
+export function submitReadingQuiz(answers: string[]): Promise<ReadingChallengeToday> {
+  return call(
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answers }),
+    },
+    '/quiz/answers',
+  );
+}
+
+const draftKey = (language: string, day: string) => `lector-reading-quiz-draft-${language}-${day}`;
+
+export function loadQuizDraft(language: string, day: string, count: number): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(draftKey(language, day)) ?? 'null');
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === count &&
+      parsed.every((a) => typeof a === 'string')
+    ) {
+      return parsed;
+    }
+  } catch {
+    // An unreadable draft starts empty.
+  }
+  return Array.from({ length: count }, () => '');
+}
+
+export function saveQuizDraft(language: string, day: string, answers: string[] | null): void {
+  try {
+    if (answers) localStorage.setItem(draftKey(language, day), JSON.stringify(answers));
+    else localStorage.removeItem(draftKey(language, day));
+  } catch {
+    // Storage full or blocked: the draft lives in memory only.
+  }
 }

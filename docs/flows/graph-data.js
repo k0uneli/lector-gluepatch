@@ -275,8 +275,8 @@
   N("flow:reading-challenge", "flow", "Daily reading", {
     domain: "practice",
     md: "practice.md#daily-reading",
-    summary: "Daily AI-written text from the user's marked words, with a set share of new words. Saved as a lesson.",
-    steps: ["file:reading-page", "route:reading-today", "fn:buildReadingChallenge", "table:reading_challenges", "table:lessons", "file:read-page"],
+    summary: "Daily AI-written text from the user's marked words, with a set share of new words. Saved as a lesson. Optional comprehension questions; the graded answers are saved as a second lesson.",
+    steps: ["file:reading-page", "route:reading-today", "fn:buildReadingChallenge", "table:reading_challenges", "table:lessons", "file:read-page", "file:reading-quiz", "route:reading-quiz", "fn:writeReadingQuiz", "route:reading-quiz-answers", "fn:gradeReadingQuiz"],
   });
   N("flow:voice-cloze", "flow", "Voice cloze", {
     domain: "practice",
@@ -845,6 +845,11 @@
   N("route:reading-today", "route", "POST /api/reading-challenge/today", { path: "api/src/routes/reading-challenge.ts" });
   N("file:reading-page", "file", "Daily Reading page", { path: "src/app/reading/page.tsx", domain: "practice" });
   N("fn:buildReadingChallenge", "fn", "buildReadingChallenge", { path: "api/src/lib/reading-challenge.ts" });
+  N("file:reading-quiz", "file", "Daily Reading quiz", { path: "src/app/reading/components/ReadingQuiz/index.tsx", domain: "practice" });
+  N("route:reading-quiz", "route", "POST /api/reading-challenge/today/quiz", { path: "api/src/routes/reading-challenge.ts" });
+  N("route:reading-quiz-answers", "route", "POST /api/reading-challenge/today/quiz/answers", { path: "api/src/routes/reading-challenge.ts" });
+  N("fn:writeReadingQuiz", "fn", "writeReadingQuiz", { path: "api/src/lib/reading-quiz.ts" });
+  N("fn:gradeReadingQuiz", "fn", "gradeReadingQuiz", { path: "api/src/lib/reading-quiz.ts" });
   N("route:cloze-put", "route", "PUT /api/cloze/:id", { path: "api/src/routes/cloze.ts" });
   N("route:journal-list", "route", "GET /api/journal", { path: "api/src/routes/journal.ts" });
   N("route:journal-create", "route", "POST /api/journal", { path: "api/src/routes/journal.ts" });
@@ -1310,6 +1315,17 @@
   edge("route:reading-today", "table:lessons", "writes");
   edge("route:reading-today", "table:collections", "writes");
   edge("file:reading-page", "file:read-page", "opens");
+  edge("file:reading-page", "file:reading-quiz", "renders");
+  edge("file:reading-quiz", "route:reading-quiz", "http");
+  edge("file:reading-quiz", "route:reading-quiz-answers", "http");
+  edge("route:reading-quiz", "fn:writeReadingQuiz", "calls");
+  edge("fn:writeReadingQuiz", "fn:getProvider", "calls");
+  edge("route:reading-quiz", "table:reading_challenges", "writes");
+  edge("route:reading-quiz-answers", "fn:gradeReadingQuiz", "calls");
+  edge("fn:gradeReadingQuiz", "fn:getProvider", "calls");
+  edge("route:reading-quiz-answers", "table:reading_challenges", "writes");
+  edge("route:reading-quiz-answers", "table:lessons", "writes");
+  edge("file:reading-quiz", "file:read-page", "opens");
   edge("flow:dictation", "fn:speak", "calls");
   edge("flow:dictation", "fn:persistReview", "calls");
   edge("flow:voice-cloze", "file:practice-page", "starts");

@@ -507,6 +507,9 @@ function getDb(): Database {
       newPercent REAL NOT NULL,
       newWords TEXT NOT NULL,
       createdAt TEXT NOT NULL,
+      quiz TEXT,
+      quizResults TEXT,
+      quizLessonId TEXT,
       PRIMARY KEY (userId, language, day)
     );
 
@@ -778,6 +781,19 @@ function getDb(): Database {
   }[];
   if (clozeTokenCols.length > 0 && !clozeTokenCols.some((c) => c.name === 'tokens')) {
     _db.exec('ALTER TABLE clozeSentences ADD COLUMN tokens TEXT');
+  }
+
+  // quiz holds [{question, answer}]; quizResults holds [{response, correct, feedback}].
+  const readingCols = _db.prepare('PRAGMA table_info(reading_challenges)').all() as {
+    name: string;
+  }[];
+  if (readingCols.length > 0) {
+    if (!readingCols.some((c) => c.name === 'quiz'))
+      _db.exec('ALTER TABLE reading_challenges ADD COLUMN quiz TEXT');
+    if (!readingCols.some((c) => c.name === 'quizResults'))
+      _db.exec('ALTER TABLE reading_challenges ADD COLUMN quizResults TEXT');
+    if (!readingCols.some((c) => c.name === 'quizLessonId'))
+      _db.exec('ALTER TABLE reading_challenges ADD COLUMN quizLessonId TEXT');
   }
 
   // Dead table from a long-removed translation-comparison experiment (DEBT-03).

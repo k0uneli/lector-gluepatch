@@ -151,19 +151,24 @@ A daily text, outside the SRS. The LLM writes it from the words the user has mar
 | Role | Path | Function |
 | --- | --- | --- |
 | Screen | `src/app/reading/page.tsx` | `ReadingChallengePage` |
+| Quiz | `src/app/reading/components/ReadingQuiz/index.tsx` | `ReadingQuiz` |
 | Settings | `src/app/settings/components/PracticeSettings/ReadingChallengeSettings.tsx` | `ReadingChallengeSettings` |
-| Client | `src/lib/reading-challenge.ts` | `getReadingChallenge`, `startReadingChallenge` |
-| API | `api/src/routes/reading-challenge.ts` | `GET/POST /today` |
+| Client | `src/lib/reading-challenge.ts` | `getReadingChallenge`, `startReadingChallenge`, `startReadingQuiz`, `submitReadingQuiz` |
+| API | `api/src/routes/reading-challenge.ts` | `GET/POST /today`, `POST /today/quiz`, `POST /today/quiz/answers` |
 | Logic | `api/src/lib/reading-challenge.ts` | `buildReadingChallenge`, `CoverageMeter`, `selectWords` |
+| Quiz logic | `api/src/lib/reading-quiz.ts` | `writeReadingQuiz`, `gradeReadingQuiz`, `formatQuizLesson` |
 
 - Settings live in localStorage and go in the `POST /today` body: `words` (100 to 600, default 200) and `newPercent` (0 to 20, default 5).
 - The source is `knownWords`. The route needs 30 words in a level or known state. Words in the new or ignored state are not in the prompt. Learning words come first, and up to 25 of them form a focus list.
 - `CoverageMeter` measures the reply. With a dictionary it uses `VocabMatcher`, so inflected forms and grammar words count as known. Without one it compares folded surface forms. An ignored word counts as known.
 - When the draft is more than 3 points over the target, one revision call names the new words to replace. The route keeps whichever text has fewer new words. The plan counts this as one LLM request.
 - The text goes into the per-language "Daily Reading" collection as `<day> · <title>`. The route creates the collection on first use, or again when the user deletes it. When the user deletes today's lesson, `GET /today` drops the row and a new text can be written.
-- `reading_challenges` is a tenant table. The takeout leaves it out, because the texts travel as lessons. A personal access token cannot reach the route, because it spends LLM credit.
+- Comprehension quiz: `POST /today/quiz` writes 3 to 5 questions (by text length) in the target language, each with a model answer, into `reading_challenges.quiz`. The client gets only the questions until the answers are graded. It needs today's text (404 `NO_CHALLENGE`), and a second call returns the stored questions.
+- `POST /today/quiz/answers` takes one answer per question, in the target language or in English, at most 1000 characters each. One LLM call grades the non-blank answers; a blank answer is incorrect and costs no call. It grades once: later calls return the stored results. The draft answers live in localStorage per language and day.
+- The graded quiz goes into the same collection as `<day> · <title> · Questions`, after the day's text. The lesson holds the score, the questions, the marked answers and the model answers, but no English feedback, because the reader treats it as target-language text. When the plan's lesson limit refuses it, the results are still stored and the response carries `archiveError`. Each quiz call counts as one LLM request.
+- `reading_challenges` is a tenant table. The takeout leaves it out, because the texts and the quiz archives travel as lessons. A personal access token cannot reach the route, because it spends LLM credit.
 
-Tests: `api/src/lib/reading-challenge.test.ts`, `api/src/routes/reading-challenge.test.ts`, `src/lib/__tests__/reading-challenge.test.ts`, `e2e/reading-challenge.spec.ts`.
+Tests: `api/src/lib/reading-challenge.test.ts`, `api/src/lib/reading-quiz.test.ts`, `api/src/routes/reading-challenge.test.ts`, `src/lib/__tests__/reading-challenge.test.ts`, `e2e/reading-challenge.spec.ts`.
 
 ## Voice cloze
 

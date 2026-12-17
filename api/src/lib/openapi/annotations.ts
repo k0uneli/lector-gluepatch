@@ -3153,6 +3153,14 @@ const internalOps: Record<string, OperationDoc> = {
     summary: 'Generate today’s reading challenge',
     tag: 'Practice',
   },
+  'POST /api/reading-challenge/today/quiz': {
+    summary: 'Write comprehension questions for today’s reading',
+    tag: 'Practice',
+  },
+  'POST /api/reading-challenge/today/quiz/answers': {
+    summary: 'Grade the comprehension answers and save them as a lesson',
+    tag: 'Practice',
+  },
 
   'GET /api/podcasts': {
     summary: 'List the podcast shows and their episodes',
